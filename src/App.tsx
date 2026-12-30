@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { SearchResult } from "../shared/types";
 import { ExploreView } from "./components/ExploreView";
+import { ImportDialog } from "./components/ImportDialog";
 import { PortfolioView } from "./components/PortfolioView";
 import { SecurityDetail } from "./components/SecurityDetail";
 import { SYNC_LABEL, SyncDialog } from "./components/SyncDialog";
@@ -16,6 +17,7 @@ export function App() {
   const [tab, setTab] = useState<Tab>("portfolio");
   const [detail, setDetail] = useState<SearchResult | null>(null);
   const [dialog, setDialog] = useState<TradeDraft | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
   const [syncOpen, setSyncOpen] = useState(false);
   const meta = useAsync("meta", api.meta);
 
@@ -49,6 +51,7 @@ export function App() {
           <PortfolioView
             store={store}
             onTrade={setDialog}
+            onImport={() => setImportOpen(true)}
             onOpen={(s) => { setDetail(s); window.scrollTo({ top: 0, behavior: "smooth" }); }}
           />
         ) : (
@@ -57,6 +60,15 @@ export function App() {
       </main>
       <footer className="muted small">Market data from Yahoo Finance, may be delayed. Portfolios sync across your devices with your sync code.</footer>
       {syncOpen && <SyncDialog sync={store.sync} onClose={() => setSyncOpen(false)} />}
+      {importOpen && (
+        <ImportDialog
+          portfolios={store.portfolios}
+          portfolioId={store.isAll ? store.portfolios[0].id : store.active.id}
+          onImport={store.addTransactions}
+          onUndo={store.deleteTransactions}
+          onClose={() => setImportOpen(false)}
+        />
+      )}
       {dialog && (
         <TradeDialog
           {...dialog}

@@ -255,3 +255,17 @@ tr.has-issue td { background: var(--warn-bg); }
   .grid-3 .span-2 { grid-column: span 2; }
 }
 .segmented.wide button:nth-child(2) { border-radius: 0; }
+
+/* Import trades */
+.dialog.import { width: min(820px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; }
+.dialog label.inline { flex-direction: row; align-items: center; }
+.import-columns { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(165px, 45%), 1fr)); gap: 10px; margin-bottom: 8px; }
+.import-columns select { width: 100%; font-weight: 400; }
+.import-securities { list-style: none; margin: 0; padding: 0; }
+.import-securities li { padding: 6px 0; border-bottom: 1px solid var(--grid); }
+.import-securities .search { margin-top: 6px; }
+.import-securities .search-results { position: static; margin-top: 4px; box-shadow: none; max-height: 220px; }
+.import-preview { max-height: 340px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
+.import-preview th { position: sticky; top: 0; background: var(--surface); }
+.import details ul { margin: 6px 0 0; max-height: 160px; overflow: auto; }
+.import summary { cursor: pointer; }

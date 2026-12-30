@@ -1,0 +1,342 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { Quote } from "../../shared/types";
+import { api } from "../lib/api";
+import { money, num } from "../lib/format";
+import {
+  chronological, decodeFile, detectDateOrder, detectDecimalMark, FIELDS, findDuplicates, newIssues, readTable, readTrades,
+  tickerVariants, toTransaction, type DateOrder, type DecimalMark, type Field, type Mapping,
+} from "../lib/importCsv";
+import type { Transaction } from "../lib/ledger";
+import type { Portfolio } from "../lib/portfolio";
+import { newId, today } from "../lib/usePortfolios";
+import { useAsync } from "../lib/useAsync";
+import { SearchBox } from "./SearchBox";
+
+const FIELD_LABEL: Record<Field, string> = {
+  date: "Date", type: "Buy / sell", symbol: "Ticker", shares: "Shares", price: "Price per share", fee: "Fee", currency: "Currency",
+};
+const REQUIRED: Field[] = ["date", "symbol", "shares", "price"];
+const MAX_BYTES = 5_000_000;
+
+interface Props {
+  portfolios: Portfolio[];
+  portfolioId: string;
+  onImport: (portfolioId: string, txs: Transaction[]) => void;
+  onUndo: (portfolioId: string, ids: string[]) => void;
+  onClose: () => void;
+}
+
+async function loadQuotes(symbols: string[]) {
+  const out: Record<string, Quote> = {};
+  for (let i = 0; i < symbols.length; i += 50) {
+    for (const q of await api.quotes(symbols.slice(i, i + 50))) out[q.symbol.toUpperCase()] = q;
+  }
+  return out;
+}
+
+export function ImportDialog({ portfolios, portfolioId: initialPortfolio, onImport, onUndo, onClose }: Props) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => ref.current?.showModal(), []);
+
+  const [portfolioId, setPortfolioId] = useState(initialPortfolio);
+  const portfolio = portfolios.find((p) => p.id === portfolioId) ?? portfolios[0];
+  const [pasted, setPasted] = useState("");
+  const [text, setText] = useState("");
+  const [source, setSource] = useState("");
+  const [fileError, setFileError] = useState("");
+  const [batch] = useState(() => ({ id: newId(), createdAt: Date.now() }));
+  const [done, setDone] = useState<Transaction[] | null>(null);
+
+  // What the user changed; everything else follows from the file.
+  const [mappingEdits, setMappingEdits] = useState<Partial<Record<Field, number | null>>>({});
+  const [orderEdit, setOrder] = useState<DateOrder>();
+  const [decimalEdit, setDecimal] = useState<DecimalMark>();
+  const [symbols, setSymbols] = useState<Record<string, string>>({});
+  const [changing, setChanging] = useState<string>();
+  const [ticks, setTicks] = useState<Record<string, boolean>>({});
+  const [settle, setSettle] = useState<boolean>();
+  const cash = settle ?? portfolio.transactions.some((t) => t.type === "deposit");
+
+  const open = (content: string, name: string) => {
+    setMappingEdits({});
+    setOrder(undefined);
+    setDecimal(undefined);
+    setSymbols({});
+    setChanging(undefined);
+    setTicks({});
+    setText(content);
+    setSource(name);
+  };
+  const openFile = async (file: File | undefined) => {
+    if (!file) return;
+    setFileError("");
+    if (file.size > MAX_BYTES) return setFileError("That file is larger than 5 MB. Export a shorter period.");
+    const buffer = await file.arrayBuffer();
+    const [a, b] = new Uint8Array(buffer);
+    if (a === 0x50 && b === 0x4b) return setFileError("That's an Excel file. Save it as CSV and choose it again.");
+    const content = decodeFile(buffer);
+    if (!content.trim()) return setFileError("That file is empty.");
+    open(content, file.name);
+  };
+
+  const table = useMemo(() => (text ? readTable(text) : null), [text]);
+  const mapping = useMemo(() => {
+    const m: Mapping = {};
+    for (const f of FIELDS) {
+      const edit = mappingEdits[f];
+      const i = edit === undefined ? table?.mapping[f] : (edit ?? undefined);
+      if (i != null) m[f] = i;
+    }
+    return m;
+  }, [table, mappingEdits]);
+  const missing = REQUIRED.filter((f) => mapping[f] == null);
+
+  const detected = useMemo(() => {
+    const column = (f: Field) => (mapping[f] == null || !table ? [] : table.rows.map((r) => r.cells[mapping[f]!] ?? ""));
+    return { order: detectDateOrder(column("date")), decimal: detectDecimalMark([...column("shares"), ...column("price"), ...column("fee")]) };
+  }, [table, mapping]);
+  const order = orderEdit ?? detected.order;
+  const decimal = decimalEdit ?? detected.decimal;
+
+  const rows = useMemo(
+    () => (table && missing.length === 0 && order && decimal ? readTrades(table, mapping, order, decimal, today()) : []),
+    [table, mapping, missing.length, order, decimal],
+  );
+  const failed = rows.filter((r) => r.error);
+  const skipped = rows.filter((r) => r.skipped);
+  const tradeRows = useMemo(() => chronological(rows.filter((r) => r.trade)), [rows]);
+  const tickers = useMemo(() => [...new Set(tradeRows.map((r) => r.trade!.ticker))].sort(), [tradeRows]);
+
+  const wanted = [...new Set([...tickers.flatMap(tickerVariants), ...Object.values(symbols)])].filter((s) => !s.includes(",")).sort();
+  const quotes = useAsync(wanted.length ? wanted.join(",") : null, () => loadQuotes(wanted));
+  const quoteFor = (ticker: string): Quote | undefined => {
+    const options = symbols[ticker] ? [symbols[ticker].toUpperCase()] : tickerVariants(ticker);
+    return options.map((s) => quotes.data?.[s]).find(Boolean);
+  };
+
+  const entries = tradeRows.map((row, i) => {
+    const trade = row.trade!;
+    const quote = quoteFor(trade.ticker);
+    const id = `${batch.id}-${row.line}`;
+    const tx = quote ? toTransaction(trade, quote, { id, createdAt: batch.createdAt + i, cash }) : `Security “${trade.ticker}” not found`;
+    return typeof tx === "string" ? { id, trade, problem: tx } : { id, trade, tx };
+  });
+  const ready = entries.flatMap((e) => (e.tx ? [e.tx] : []));
+  const duplicates = findDuplicates(portfolio.transactions, ready);
+  const isTicked = (tx: Transaction) => ticks[tx.id] ?? !duplicates.has(tx.id);
+  const chosen = ready.filter(isTicked);
+  const issues = newIssues(portfolio.transactions, chosen);
+  const unmatched = quotes.loading ? 0 : entries.filter((e) => !e.tx).length;
+
+  /** Untick sells until everything left adds up. */
+  const leaveOutSells = () => {
+    let keep = chosen;
+    for (let bad = issues; bad.size > 0; bad = newIssues(portfolio.transactions, keep)) {
+      const [id] = bad.keys();
+      // If a sell already in the portfolio breaks, an imported sell before it used up its shares.
+      const broken = portfolio.transactions.find((t) => t.id === id);
+      const drop = broken ? keep.filter((t) => t.type === "sell" && t.symbol === broken.symbol && t.date <= broken.date).at(-1)?.id : id;
+      if (!drop) break;
+      keep = keep.filter((t) => t.id !== drop);
+    }
+    const kept = new Set(keep.map((t) => t.id));
+    setTicks((prev) => ({ ...prev, ...Object.fromEntries(chosen.filter((t) => !kept.has(t.id)).map((t) => [t.id, false])) }));
+  };
+
+  const columnName = (i: number) => table?.header?.[i] || `Column ${i + 1}${table?.rows[0]?.cells[i] ? ` (${table.rows[0].cells[i].slice(0, 20)})` : ""}`;
+  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+  return (
+    <dialog ref={ref} className="dialog import" onClose={onClose}>
+      <div className="dialog-body">
+        <header className="row between">
+          <h2>Import trades</h2>
+          <button className="ghost" onClick={onClose} aria-label="Close">✕</button>
+        </header>
+
+        {done ? (
+          <>
+            <p role="status">Added {plural(done.length, "trade")} to “{portfolio.name}”.</p>
+            <div className="row end">
+              <button onClick={() => { onUndo(portfolio.id, done.map((t) => t.id)); setDone(null); }}>Undo import</button>
+              <button className="primary" onClick={onClose}>Done</button>
+            </div>
+          </>
+        ) : !table ? (
+          <>
+            <label>
+              CSV file from your broker
+              <input type="file" accept=".csv,.tsv,.txt,text/csv,text/plain" onChange={(e) => void openFile(e.target.files?.[0])} />
+            </label>
+            {fileError && <p className="error small" role="alert">{fileError}</p>}
+            <label>
+              Or paste rows: date, buy/sell, ticker, shares, price, fee
+              <textarea rows={6} value={pasted} onChange={(e) => setPasted(e.target.value)} placeholder={"2024-01-15, buy, AAPL, 10, 185.50, 1\n2024-06-03, sell, AAPL, 4, 194, 1"} />
+            </label>
+            <div className="row end">
+              <button onClick={onClose}>Cancel</button>
+              <button className="primary" disabled={!pasted.trim()} onClick={() => open(pasted, "Pasted rows")}>Continue</button>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="row wrap">
+              <span><strong>{source}</strong> <button className="link" onClick={() => { setText(""); setFileError(""); }}>Choose another</button></span>
+              {portfolios.length > 1 && (
+                <label className="inline">
+                  Add to
+                  <select value={portfolio.id} onChange={(e) => { setPortfolioId(e.target.value); setTicks({}); }}>
+                    {portfolios.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                  </select>
+                </label>
+              )}
+            </div>
+
+            <section>
+              <h3>Columns</h3>
+              <div className="import-columns">
+                {FIELDS.map((f) => (
+                  <label key={f}>
+                    {FIELD_LABEL[f]}
+                    <select value={mapping[f] ?? ""} onChange={(e) => setMappingEdits((m) => ({ ...m, [f]: e.target.value === "" ? null : Number(e.target.value) }))}>
+                      <option value="">{REQUIRED.includes(f) ? "Choose…" : f === "type" ? "None (minus = sell)" : "None"}</option>
+                      {Array.from({ length: table.columns }, (_, i) => <option key={i} value={i}>{columnName(i)}</option>)}
+                    </select>
+                  </label>
+                ))}
+                <label>
+                  Dates like 03/04
+                  <select value={order ?? ""} onChange={(e) => setOrder(e.target.value as DateOrder)}>
+                    {!order && <option value="" disabled>Choose…</option>}
+                    <option value="dmy">3 April (day first)</option>
+                    <option value="mdy">4 March (month first)</option>
+                  </select>
+                </label>
+                <label>
+                  Numbers like
+                  <select value={decimal ?? ""} onChange={(e) => setDecimal(e.target.value as DecimalMark)}>
+                    {!decimal && <option value="" disabled>Choose…</option>}
+                    <option value=".">1,234.56</option>
+                    <option value=",">1.234,56</option>
+                  </select>
+                </label>
+              </div>
+              {missing.length > 0 && <p className="warn small">Choose the column for: {missing.map((f) => FIELD_LABEL[f].toLowerCase()).join(", ")}.</p>}
+              {!order && <p className="warn small">The dates in this file can be read as day first or month first. Choose which one it is.</p>}
+              {!decimal && <p className="warn small">Numbers in this file such as “1,234” could be thousands or decimals. Choose which format it uses.</p>}
+            </section>
+
+            {tickers.length > 0 && (
+              <section>
+                <h3>Securities</h3>
+                <p className="muted small">Check that each ticker matched the right company and exchange.</p>
+                {quotes.error && <p className="error small" role="alert">Couldn't look up tickers: {quotes.error}</p>}
+                <ul className="import-securities">
+                  {tickers.map((t) => {
+                    const q = quoteFor(t);
+                    return (
+                      <li key={t}>
+                        <div className="row">
+                          <strong>{t}</strong>
+                          <span className={`grow ${q || quotes.loading ? "muted" : "error"}`}>
+                            {q ? `${q.symbol !== t ? `${q.symbol} · ` : ""}${q.name} · ${q.exchange} · ${q.currency}` : quotes.loading ? "Looking up…" : "Not found"}
+                          </span>
+                          <button className="link" onClick={() => setChanging(changing === t ? undefined : t)}>{changing === t ? "Cancel" : q ? "Change" : "Find"}</button>
+                        </div>
+                        {changing === t && (
+                          <SearchBox autoFocus initialQuery={t} onSelect={(r) => { setSymbols((s) => ({ ...s, [t]: r.symbol })); setChanging(undefined); }} />
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            )}
+
+            {rows.length > 0 && entries.length === 0 && <p className="warn">No buys or sells found. Check that the columns above are right.</p>}
+            {entries.length > 0 && (
+              <section>
+                <h3>Trades</h3>
+                <div className="import-preview">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th aria-label="Import" /><th>Date</th><th>Type</th><th>Security</th>
+                        <th className="num">Shares</th><th className="num">Price</th><th className="num">Fee</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {entries.map(({ id, trade, tx, problem }) => {
+                        const issue = tx && issues.get(tx.id);
+                        const note = problem ? (quotes.loading ? undefined : problem) : issue;
+                        return (
+                          <tr key={id} className={note ? "has-issue" : ""}>
+                            <td>
+                              <input
+                                type="checkbox"
+                                aria-label={`Import ${trade.type} ${trade.ticker} ${trade.date}`}
+                                disabled={!tx}
+                                checked={!!tx && isTicked(tx)}
+                                onChange={(e) => setTicks((s) => ({ ...s, [id]: e.target.checked }))}
+                              />
+                            </td>
+                            <td className="nowrap">{trade.date}</td>
+                            <td><span className={`tx-type ${trade.type}`}>{trade.type === "buy" ? "Buy" : "Sell"}</span></td>
+                            <td>
+                              <span className="sym">{tx?.symbol ?? trade.ticker}</span>
+                              {tx && duplicates.has(tx.id) && <div className="muted small">Already in this portfolio</div>}
+                              {note && <div className="error small">{note}</div>}
+                            </td>
+                            <td className="num">{num(trade.shares, 6)}</td>
+                            <td className="num">{tx ? money(tx.price, tx.currency) : num(trade.price, 4)}</td>
+                            <td className="num">{tx?.fee ? money(tx.fee, tx.currency) : trade.fee ? num(trade.fee) : "—"}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            )}
+
+            {failed.length > 0 && (
+              <details open>
+                <summary className="error">{plural(failed.length, "row")} couldn't be read and won't be imported</summary>
+                <ul className="small">{failed.map((r) => <li key={r.line}>Line {r.line}: {r.error}</li>)}</ul>
+              </details>
+            )}
+            {skipped.length > 0 && (
+              <details>
+                <summary className="muted">{plural(skipped.length, "row")} skipped (not a buy or sell)</summary>
+                <ul className="small muted">{skipped.map((r) => <li key={r.line}>Line {r.line}: {r.skipped}</li>)}</ul>
+              </details>
+            )}
+            {unmatched > 0 && <p className="warn small">{plural(unmatched, "trade")} will be left out until the security is matched above.</p>}
+            {issues.size > 0 && (
+              <p className="warn small" role="alert">
+                {plural(issues.size, "sell")} would sell more shares than this portfolio held{[...issues.keys()].some((id) => portfolio.transactions.some((t) => t.id === id)) ? ", including one already recorded" : ""}.
+                The buys may be missing from this file.{" "}
+                <button className="link" onClick={leaveOutSells}>Leave out sells that don't add up</button>
+              </p>
+            )}
+
+            <label className="check">
+              <input type="checkbox" checked={cash} onChange={(e) => setSettle(e.target.checked)} />
+              Pay for buys from the cash balance and add sell proceeds to it
+            </label>
+            <div className="row end">
+              <button onClick={onClose}>Cancel</button>
+              <button
+                className="primary"
+                disabled={chosen.length === 0 || issues.size > 0 || quotes.loading}
+                onClick={() => { onImport(portfolio.id, chosen); setDone(chosen); }}
+              >
+                {quotes.loading ? "Looking up tickers…" : `Import ${plural(chosen.length, "trade")}`}
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </dialog>
+  );
+}

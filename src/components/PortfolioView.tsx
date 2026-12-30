@@ -18,10 +18,11 @@ const SECTIONS: [Section, string][] = [["holdings", "Holdings"], ["performance",
 interface Props {
   store: ReturnType<typeof usePortfolios>;
   onTrade: (draft: TradeDraft) => void;
+  onImport: () => void;
   onOpen: (s: SearchResult) => void;
 }
 
-export function PortfolioView({ store, onTrade, onOpen }: Props) {
+export function PortfolioView({ store, onTrade, onImport, onOpen }: Props) {
   const [section, setSection] = useState<Section>("holdings");
   const { shown, isAll, viewCurrency: currency } = store;
   const p = store.active;
@@ -86,6 +87,7 @@ export function PortfolioView({ store, onTrade, onOpen }: Props) {
           </select>
         </label>
         <span className="spacer" />
+        <button onClick={onImport}>Import trades</button>
         <button onClick={() => trade("deposit")}>Cash</button>
         <button className="primary" onClick={() => trade("buy")}>+ Buy / sell</button>
       </div>
@@ -108,6 +110,7 @@ export function PortfolioView({ store, onTrade, onOpen }: Props) {
           <p className="muted">Record a buy to start — backdate it to when you actually bought. Add cash with a deposit.</p>
           <div className="row center">
             <button className="primary" onClick={() => trade("buy")}>+ Add your first trade</button>
+            <button onClick={onImport}>Import trades from CSV</button>
             <button onClick={() => trade("deposit")}>Deposit cash</button>
           </div>
         </section>

@@ -272,6 +272,13 @@ export function usePortfolios() {
           ? p.transactions.map((t) => (t.id === tx.id ? tx : t))
           : [...p.transactions, tx],
       })),
+    /** Adds many transactions as one edit, so they sync together. */
+    addTransactions: (portfolioId: string, txs: Transaction[]) =>
+      updatePortfolio(portfolioId, (p) => ({ ...p, transactions: [...p.transactions, ...txs] })),
+    deleteTransactions: (portfolioId: string, ids: string[]) => {
+      const drop = new Set(ids);
+      updatePortfolio(portfolioId, (p) => ({ ...p, transactions: p.transactions.filter((t) => !drop.has(t.id)) }));
+    },
     deleteTransaction: (portfolioId: string, id: string) =>
       updatePortfolio(portfolioId, (p) => ({ ...p, transactions: p.transactions.filter((t) => t.id !== id) })),
     setNote: (portfolioId: string, symbol: string, note: string | undefined) =>

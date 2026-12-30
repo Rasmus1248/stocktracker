@@ -5,6 +5,7 @@ A web app for tracking stock portfolios.
 - **Every listed security.** Search stocks, ETFs and mutual funds on all major exchanges by name or ticker. The Explore tab also shows the day's most active stocks, top gainers and top losers.
 - **Portfolios.** Create as many portfolios as you like, or pick **All portfolios** to see everything combined in one currency. Add a short note to any holding (e.g. "sell at 250") to keep your plan next to the numbers. Each portfolio has a base currency, and holdings in other currencies are converted at live FX rates.
 - **Trades and full history.** Record buys and sells (including partial sells and buying more), dividends, and cash deposits and withdrawals, on any date, so you can backfill your whole history. Backdated trades are prefilled with that day's closing price. Holdings, average cost (fees included), realized gains and cash balances are all worked out from the trades. A sell that would exceed the shares held on that date is rejected.
+- **Import trades.** Load a CSV file exported from your broker, or paste rows of `date, buy/sell, ticker, shares, price, fee`. Column names, delimiter, date order and decimal mark are detected and can be changed, and you check a preview before anything is added. See [Importing trades](#importing-trades).
 - **Cash.** Deposit cash, then choose per trade whether it's paid from (or paid into) the cash balance. Cash shows up as a holding and in the allocation chart.
 - **Gain by year.** For every calendar year: value at the start and end, money put in or taken out, the gain (including positions sold during the year and dividends), the return, and realized gains.
 - **Key metrics.** Totals for value, today's change, unrealized and realized gain, and value-weighted dividend yield. For each holding: price, day change, value, weight, gain/loss, market cap, P/E, EPS, dividend yield and 52-week range. Click a ticker to see more, such as forward P/E, price/book, volume, and expense ratio and top holdings for funds.
@@ -32,6 +33,22 @@ npm start          # serves the app and API on http://localhost:3001 (set PORT t
 ```
 
 Other scripts: `npm test` (unit tests for the valuation and allocation logic) and `npm run typecheck`.
+
+## Importing trades
+
+**Import trades** (top right of the Portfolio tab) needs a date, ticker, number of shares and price per share for each trade. Buy/sell, fee and currency columns are optional; without a buy/sell column, negative share counts are read as sells.
+
+```csv
+date,type,ticker,shares,price,fee
+2024-01-15,buy,AAPL,10,185.50,1
+2024-06-03,sell,AAPL,4,194,1
+```
+
+- Only buys and sells are imported. Dividends, deposits, splits and other rows are listed as skipped.
+- Tickers are looked up on Yahoo Finance. Outside the US these need an exchange suffix (`VOD.L`, `SAP.DE`), so check the matched names and use **Change** where needed.
+- Trades already in the portfolio are left unticked, so importing an overlapping export is safe.
+- Sells of more shares than the portfolio held must be left out, or the missing buys added first.
+- Fees are read in the same currency as the price.
 
 ## Deploying to Vercel
 
@@ -63,7 +80,7 @@ server/            Express API (search, quotes, FX, price history, fund holdings
   store.ts         Sync storage: Upstash Redis or local JSON files
   providers/       yahoo.ts (live data) and demo.ts (offline sample data)
 shared/types.ts    Types shared by server and client
-src/lib/           ledger.ts (trades → holdings, cost, realized gains, cash), performance.ts (gain by year),
+src/lib/           ledger.ts (trades → holdings, cost, realized gains, cash), performance.ts (gain by year), importCsv.ts,
                    portfolio.ts (valuation, allocation), API client, portfolio store with sync — all with tests
 src/components/    React UI
 ```

@@ -7,11 +7,12 @@ interface Props {
   onSelect: (r: SearchResult) => void;
   autoFocus?: boolean;
   placeholder?: string;
+  initialQuery?: string;
 }
 
 /** Searches every security Yahoo Finance knows about: stocks, ETFs and funds on all major exchanges. */
-export function SearchBox({ onSelect, autoFocus, placeholder = "Search any stock, ETF or fund — name or ticker" }: Props) {
-  const [query, setQuery] = useState("");
+export function SearchBox({ onSelect, autoFocus, initialQuery = "", placeholder = "Search any stock, ETF or fund — name or ticker" }: Props) {
+  const [query, setQuery] = useState(initialQuery);
   const [results, setResults] = useState<SearchResult[]>([]);
   const [status, setStatus] = useState<"idle" | "loading" | "error">("idle");
   const [cursor, setCursor] = useState(0);
