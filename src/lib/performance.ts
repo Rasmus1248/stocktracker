@@ -68,6 +68,7 @@ export function historyNeeds(portfolios: Portfolio[], base: string, today: strin
   const currencies = new Set<string>();
   for (const t of txs) {
     currencies.add(currencyUnit(t.currency)[0]);
+    if (t.toCurrency) currencies.add(t.toCurrency);
     if (t.symbol && !isDelisted(t.symbol) && t.price == null) symbols.add(t.symbol); // priced from history instead
   }
   for (let y = firstYear; y < thisYear; y++) {

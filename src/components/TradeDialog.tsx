@@ -2,8 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { QuoteType, SearchResult } from "../../shared/types";
 import { api } from "../lib/api";
 import { money, num, TYPE_LABEL } from "../lib/format";
-import { computeLedger, currencyUnit, delistedSymbol, isDelisted, isSavings, type Transaction, type TxType } from "../lib/ledger";
-import { closeOn } from "../lib/performance";
+import { computeLedger, currencyUnit, delistedSymbol, exchangeRate, isDelisted, isSavings, type Transaction, type TxType } from "../lib/ledger";
+import { closeOn, fxSymbol } from "../lib/performance";
 import type { Portfolio } from "../lib/portfolio";
 import { newId, today } from "../lib/usePortfolios";
 import { useAsync } from "../lib/useAsync";
@@ -18,8 +18,9 @@ const TYPES: { type: TxType; label: string }[] = [
   { type: "buy", label: "Buy" },
   { type: "sell", label: "Sell" },
   { type: "dividend", label: "Dividend" },
-  { type: "deposit", label: "Deposit cash" },
-  { type: "withdrawal", label: "Withdraw cash" },
+  { type: "deposit", label: "Deposit" },
+  { type: "withdrawal", label: "Withdraw" },
+  { type: "exchange", label: "Exchange" },
 ];
 
 const SAVINGS_TYPES: { type: TxType; label: string }[] = [
@@ -49,7 +50,7 @@ interface Props extends TradeDraft {
 
 const isTrade = (t: TxType) => t === "buy" || t === "sell";
 /** Recorded as an amount of money, without a security. */
-const isCashOnly = (t: TxType) => t === "deposit" || t === "withdrawal" || isSavings(t);
+const isCashOnly = (t: TxType) => t === "deposit" || t === "withdrawal" || t === "exchange" || isSavings(t);
 const daysBefore = (date: string, n: number) => {
   const d = new Date(`${date}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() - n);
@@ -118,9 +119,40 @@ export function TradeDialog({ portfolios, portfolioId: initialPortfolio, tx: ini
     if (type === "dividend" && currency) setCashCcy(currencyUnit(currency)[0]);
   }, [type, currency]);
 
+  // Currency exchange. The rate and the amount received determine each other; whichever was typed last counts.
+  const [toEdit, setToCcy] = useState(initial.toCurrency);
+  const toCcy = toEdit && toEdit !== cashCcy ? toEdit : cashCcy !== portfolio.baseCurrency ? portfolio.baseCurrency : cashCcy === "USD" ? "EUR" : "USD";
+  const [typedRate, setTypedRate] = useState<string>();
+  const [typedReceived, setTypedReceived] = useState<string | undefined>(initial.toAmount != null ? String(initial.toAmount) : undefined);
+  const marketRate = useAsync(type === "exchange" && date ? `${cashCcy}${toCcy}@${date}` : null, () =>
+    date < today()
+      ? api.history(fxSymbol(cashCcy, toCcy), daysBefore(date, 10)).then((h) => closeOn(h.points, date))
+      : api.fx([cashCcy], toCcy).then((r) => r[cashCcy] as number | undefined),
+  );
+  const forgetRate = () => {
+    setTypedRate(undefined);
+    setTypedReceived(undefined);
+  };
+  const exchanged = Number(amount || 0) - Number(fee || 0);
+  const rateText =
+    typedReceived != null
+      ? String(+(exchangeRate({ amount: Number(amount), fee: Number(fee), toAmount: Number(typedReceived) }) ?? 0).toFixed(6) || "")
+      : (typedRate ?? (marketRate.data != null && !marketRate.loading ? String(+marketRate.data.toFixed(6)) : ""));
+  const receivedText = typedReceived ?? (exchanged > 0 && Number(rateText) > 0 ? String(+(exchanged * Number(rateText)).toFixed(2)) : "");
+  const cashBefore = useMemo(
+    () => (type === "exchange" ? (computeLedger(portfolio.transactions.filter((t) => t.id !== initial.id), date).cash[cashCcy] ?? 0) : 0),
+    [type, portfolio, date, cashCcy, initial.id],
+  );
+  const cashCurrencies = (first: string) => [...new Set([first, portfolio.baseCurrency, ...TRADE_CURRENCIES.filter((c) => c !== "GBp")])];
+
   const n = (v: string) => (v.trim() === "" ? undefined : Number(v));
   const tx: Transaction | null = (() => {
     const base = { id, type, date, createdAt };
+    if (type === "exchange") {
+      const a = n(amount), f = n(fee), to = n(receivedText);
+      if (!a || !to || to <= 0 || (f != null && f < 0) || a <= (f ?? 0)) return null;
+      return { ...base, currency: cashCcy, amount: a, fee: f || undefined, toCurrency: toCcy, toAmount: to };
+    }
     if (isCashOnly(type)) {
       const a = n(amount);
       if (!a || a <= 0) return null;
@@ -268,7 +300,55 @@ export function TradeDialog({ portfolios, portfolioId: initialPortfolio, tx: ini
           <p className="muted small">Bought out? Use the payout per share as the price. Worthless? Sell at 0.</p>
         )}
 
-        {(type === "dividend" || isCashOnly(type)) && (
+        {type === "exchange" && (
+          <>
+            <div className="grid-3">
+              <label>
+                From
+                <select value={cashCcy} onChange={(e) => { if (e.target.value === toCcy) setToCcy(cashCcy); setCashCcy(e.target.value); forgetRate(); }}>
+                  {cashCurrencies(cashCcy).map((c) => <option key={c}>{c}</option>)}
+                </select>
+              </label>
+              <label>
+                Amount taken
+                <input type="number" min="0" step="any" required value={amount} onChange={(e) => setAmount(e.target.value)} />
+              </label>
+              <label>
+                Fee ({cashCcy})
+                <input type="number" min="0" step="any" placeholder="included" value={fee} onChange={(e) => setFee(e.target.value)} />
+              </label>
+              <label>
+                To
+                <select value={toCcy} onChange={(e) => { setToCcy(e.target.value); forgetRate(); }}>
+                  {cashCurrencies(toCcy).filter((c) => c !== cashCcy).map((c) => <option key={c}>{c}</option>)}
+                </select>
+              </label>
+              <label>
+                Amount received
+                <input type="number" min="0" step="any" required value={receivedText} onChange={(e) => setTypedReceived(e.target.value)} />
+              </label>
+              <label>
+                Rate
+                <input type="number" min="0" step="any" value={rateText} onChange={(e) => { setTypedRate(e.target.value); setTypedReceived(undefined); }} />
+              </label>
+            </div>
+            <p className="muted small">
+              {marketRate.loading
+                ? "Looking up the exchange rate…"
+                : marketRate.data != null
+                  ? <>Market rate {date < today() ? `on ${date}` : "today"}: 1 {cashCcy} = {num(marketRate.data, 4)} {toCcy}. Your broker's rate may differ, so enter what you actually received if you know it.</>
+                  : "No exchange rate found for that date. Enter the rate or the amount received."}
+              {(typedRate != null || typedReceived != null) && marketRate.data != null && <> <button type="button" className="link small" onClick={forgetRate}>Use market rate</button></>}
+            </p>
+            {Number(amount) > cashBefore + 0.005 && (
+              <p className="warn small">
+                This portfolio had {money(cashBefore, cashCcy)} in cash on {date}, so the {cashCcy} balance goes below zero. Add the missing deposit, dated on or before this day.
+              </p>
+            )}
+          </>
+        )}
+
+        {(type === "dividend" || (isCashOnly(type) && type !== "exchange")) && (
           <div className="grid-3">
             <label className="span-2">
               Amount

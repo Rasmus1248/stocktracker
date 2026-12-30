@@ -5,7 +5,7 @@ import type { QuoteType } from "../../shared/types";
  * balances are all derived from the list. That's what lets you backdate trades and see gains on
  * positions you've already sold.
  */
-export type TxType = "buy" | "sell" | "dividend" | "deposit" | "withdrawal" | SavingsType;
+export type TxType = "buy" | "sell" | "dividend" | "deposit" | "withdrawal" | "exchange" | SavingsType;
 /** Moving money into or out of an interest-paying savings account or money market fund, and the interest itself. */
 export type SavingsType = "save" | "unsave" | "interest";
 export const isSavings = (t: TxType): t is SavingsType => t === "save" || t === "unsave" || t === "interest";
@@ -38,6 +38,12 @@ export interface Transaction {
   fee?: number;
   /** Total of a dividend, deposit, withdrawal, savings move or interest payment. */
   amount?: number;
+  /**
+   * Currency exchange: `amount` of `currency` leaves the cash balance, `fee` included, and
+   * `toAmount` of `toCurrency` arrives.
+   */
+  toCurrency?: string;
+  toAmount?: number;
   /** Everything but deposits and withdrawals: settle against the portfolio's cash balance in that currency. */
   cash?: boolean;
   /** Interest: earned on savings, or on uninvested cash. */
@@ -115,6 +121,11 @@ export function computeLedger(transactions: Transaction[], until?: string): Ledg
       addCash(tx.currency, tx.type === "deposit" ? (tx.amount ?? 0) : -(tx.amount ?? 0));
       continue;
     }
+    if (tx.type === "exchange") {
+      addCash(tx.currency, -(tx.amount ?? 0));
+      if (tx.toCurrency) addCash(tx.toCurrency, tx.toAmount ?? 0);
+      continue;
+    }
     if (isSavings(tx.type)) {
       const amount = tx.amount ?? 0;
       const held = savings[tx.currency] ?? 0;
@@ -182,6 +193,12 @@ export function computeLedger(transactions: Transaction[], until?: string): Ledg
   return { positions, cash, savings, interest, sales, issues };
 }
 
+/** Units of the new currency received per unit exchanged, after the fee was taken. */
+export function exchangeRate(tx: Pick<Transaction, "amount" | "fee" | "toAmount">): number | undefined {
+  const exchanged = (tx.amount ?? 0) - (tx.fee ?? 0);
+  return exchanged > 0 && tx.toAmount ? tx.toAmount / exchanged : undefined;
+}
+
 /** Shares of `symbol` held at the end of `date`. */
 export const sharesOn = (transactions: Transaction[], symbol: string, date: string) =>
   computeLedger(transactions, date).positions.get(symbol)?.shares ?? 0;
@@ -193,7 +210,7 @@ export const sharesOn = (transactions: Transaction[], symbol: string, date: stri
 export function externalFlow(tx: Transaction): [currency: string, amount: number] | null {
   if (tx.type === "deposit") return [tx.currency, tx.amount ?? 0];
   if (tx.type === "withdrawal") return [tx.currency, -(tx.amount ?? 0)];
-  if (tx.cash || tx.reinvested) return null;
+  if (tx.cash || tx.reinvested || tx.type === "exchange") return null;
   if (tx.type === "save") return [tx.currency, tx.amount ?? 0];
   if (tx.type === "unsave" || tx.type === "interest") return [tx.currency, -(tx.amount ?? 0)];
   if (tx.type === "dividend") return [tx.currency, -(tx.amount ?? 0)]; // paid out to you

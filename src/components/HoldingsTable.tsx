@@ -88,6 +88,7 @@ export function HoldingsTable({ positions, currency, onTrade, onAddCost, onOpen,
                 <td className="actions">
                   <button className="ghost small" onClick={() => onTrade(h, isSavingsHolding(h) ? "save" : "deposit")}>Deposit</button>
                   <button className="ghost small" onClick={() => onTrade(h, isSavingsHolding(h) ? "unsave" : "withdrawal")}>Withdraw</button>
+                  {!isSavingsHolding(h) && <button className="ghost small" onClick={() => onTrade(h, "exchange")}>Exchange</button>}
                 </td>
               </tr>
             ) : (
