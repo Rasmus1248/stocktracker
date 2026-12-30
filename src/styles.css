@@ -245,7 +245,7 @@ button.danger { color: var(--down); }
 .tx-type { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 4px; background: var(--surface-2); }
 .tx-type.buy { color: var(--accent); }
 .tx-type.sell { color: var(--series-2); }
-.tx-type.dividend, .tx-type.deposit { color: var(--up); }
+.tx-type.dividend, .tx-type.deposit, .tx-type.interest { color: var(--up); }
 .tx-type.withdrawal { color: var(--down); }
 tr.has-issue td { background: var(--warn-bg); }
 .cash-row td { background: color-mix(in oklab, var(--surface-2) 50%, transparent); }
@@ -269,3 +269,8 @@ tr.has-issue td { background: var(--warn-bg); }
 .import-preview th { position: sticky; top: 0; background: var(--surface); }
 .import details ul { margin: 6px 0 0; max-height: 160px; overflow: auto; }
 .import summary { cursor: pointer; }
+
+/* Savings */
+.savings + .savings { margin-top: 20px; }
+.savings > p { margin: 0 0 8px; }
+.import-savings-note { margin: 0 0 8px; }

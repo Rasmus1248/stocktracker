@@ -1,12 +1,12 @@
 import type { Quote } from "../../shared/types";
-import { computeLedger, currencyUnit, type Transaction } from "./ledger";
+import { computeLedger, currencyUnit, isSavings, type Transaction } from "./ledger";
 
 /**
  * Reads buys and sells from a CSV: either a broker export with its own column names, or plain rows of
  * date, buy/sell, ticker, shares, price, fee. Anything that can't be read with confidence is reported
  * rather than guessed, because a wrong date or decimal would quietly distort every gain.
  */
-export const FIELDS = ["date", "type", "symbol", "shares", "price", "fee", "currency"] as const;
+export const FIELDS = ["date", "type", "symbol", "shares", "price", "fee", "currency", "amount"] as const;
 export type Field = (typeof FIELDS)[number];
 /** Column index per field; missing if the file has no such column. */
 export type Mapping = Partial<Record<Field, number>>;
@@ -22,7 +22,8 @@ export interface Table {
 }
 
 export interface ParsedTrade {
-  type: "buy" | "sell";
+  /** "distribution" is a payout from a fund: interest if the fund is a savings fund. */
+  type: "buy" | "sell" | "interest" | "distribution";
   date: string;
   /** HH:MM:SS if the date cell had a time, for ordering trades within a day. */
   time: string;
@@ -30,6 +31,8 @@ export interface ParsedTrade {
   shares: number;
   price: number;
   fee: number;
+  /** Interest or distribution received, after fees and tax if the file says so. */
+  amount?: number;
   /** As written in the file, if it has a currency column. */
   currency?: string;
 }
@@ -53,6 +56,7 @@ const ALIASES: Record<Field, string[]> = {
   price: ["pricepershare", "priceshare", "tprice", "tradeprice", "executionprice", "averageprice", "avgprice", "unitprice", "price", "kurs", "hind"],
   fee: ["commissionandfees", "feescomm", "commfee", "commission", "commissions", "fees", "fee", "transactionfee", "brokerage", "courtage", "avgift", "kurtage", "teenustasu"],
   currency: ["currencypriceshare", "pricecurrency", "tradecurrency", "instrumentcurrency", "currencyprimary", "currency", "ccy", "valuta", "valuuta", "währung"],
+  amount: ["netamt", "netamount", "amount", "total", "totalamount", "grossamount", "belopp", "summa", "betrag"],
 };
 const letters = (s: string) => s.toLowerCase().replace(/[^\p{L}]/gu, "");
 
@@ -212,6 +216,13 @@ export function readNumber(cell: string, decimal: DecimalMark): number | null {
   return negative ? -n : n;
 }
 
+function readTime(cell: string): string {
+  const t = cell.match(/(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)?/i);
+  if (!t) return "";
+  const hour = t[4] ? (+t[1] % 12) + (/pm/i.test(t[4]) ? 12 : 0) : +t[1];
+  return `${String(hour).padStart(2, "0")}:${t[2]}:${t[3] ?? "00"}`;
+}
+
 /** "buy", "sell", null for something else, or a cancelled trade. */
 export function readType(cell: string): "buy" | "sell" | "cancelled" | null {
   const s = cell.trim().toLowerCase();
@@ -220,6 +231,44 @@ export function readType(cell: string): "buy" | "sell" | "cancelled" | null {
   if (/^(b|bot)$/.test(s) || /\b(buy|bought|purchased?|köp|køb|kjøp|kauf|ost|achat|compra)\b/.test(s)) return "buy";
   if (/\breinvest(ment)?( shares)?\b/.test(s)) return "buy";
   return null;
+}
+
+const isInterest = (cell: string) => /\b(interest|ränta|rente|renter|zinsen|intress)\b/i.test(cell);
+const isDistribution = (cell: string) => /^distribution$/i.test(cell.trim());
+
+/** Money market funds that Lightyear uses for its Savings. */
+const SAVINGS_FUNDS = new Set(["BRICEKSP", "ICSUSSDP"]);
+
+/**
+ * Which tickers are savings rather than investments. Savings funds always trade at exactly 1 per share,
+ * so any such ticker is a candidate; one that also pays distributions is taken to be savings.
+ */
+export function findSavings(rows: ImportRow[]): { candidates: Set<string>; savings: Set<string> } {
+  const prices = new Map<string, boolean>();
+  const paying = new Set<string>();
+  for (const { trade } of rows) {
+    if (!trade?.ticker) continue;
+    if (trade.type === "distribution") paying.add(trade.ticker);
+    else if (trade.type !== "interest") prices.set(trade.ticker, (prices.get(trade.ticker) ?? true) && trade.price === 1);
+  }
+  const candidates = new Set([...SAVINGS_FUNDS].filter((t) => prices.has(t) || paying.has(t)));
+  for (const [t, always1] of prices) if (always1) candidates.add(t);
+  return { candidates, savings: new Set([...candidates].filter((t) => SAVINGS_FUNDS.has(t) || paying.has(t))) };
+}
+
+/** A savings move or interest payment, or why it can't be recorded. */
+export function toSavings(trade: ParsedTrade, meta: { id: string; createdAt: number; cash: boolean }): Transaction | string {
+  if (!trade.currency) return "The file needs a currency column to import savings and interest";
+  const [currency, unit] = currencyUnit(trade.currency);
+  const base = { id: meta.id, createdAt: meta.createdAt, date: trade.date, currency, cash: meta.cash || undefined, name: trade.ticker || undefined };
+  const money = (n: number) => +(n / unit).toFixed(6);
+  if (trade.type === "interest" || trade.type === "distribution") {
+    return { ...base, type: "interest", amount: money(trade.amount ?? 0), interestOn: trade.type === "distribution" ? "savings" : "cash" };
+  }
+  const gross = trade.shares * trade.price;
+  return trade.type === "buy"
+    ? { ...base, type: "save", amount: money(gross + trade.fee) }
+    : { ...base, type: "unsave", amount: money(gross) };
 }
 
 export function readTrades(table: Table, mapping: Mapping, order: DateOrder, decimal: DecimalMark, today: string): ImportRow[] {
@@ -236,6 +285,19 @@ export function readTrades(table: Table, mapping: Mapping, order: DateOrder, dec
       // Without a buy/sell column, a negative quantity is a sell.
       if (!readDate(get("date"), order) || !shares) return skip("Not a trade");
       type = shares < 0 ? "sell" : "buy";
+    }
+    if (!type && (isInterest(get("type")) || isDistribution(get("type")))) {
+      const kind = isDistribution(get("type")) ? "distribution" : "interest";
+      if (mapping.amount == null) return kind === "interest" ? fail("Choose the amount column to import interest") : skip("Distribution (no amount column)");
+      const amount = readNumber(get("amount"), decimal);
+      if (amount == null) return fail(`Can't read the amount “${get("amount")}”`);
+      if (amount <= 0) return skip("Interest charged, or nothing paid");
+      const date = readDate(get("date"), order);
+      if (!date) return fail(`Can't read the date “${get("date")}”`);
+      if (date > today) return fail(`The date ${date} is in the future`);
+      const currency = get("currency") || undefined;
+      if (currency && !/^[A-Za-z]{3}$/.test(currency)) return fail(`Unknown currency “${currency}”`);
+      return { ...row, trade: { type: kind, date, time: readTime(get("date")), ticker: get("symbol").toUpperCase(), shares: 0, price: 0, fee: 0, amount, currency } };
     }
     if (!type) return skip(get("type") ? `Not a buy or sell: ${get("type").slice(0, 40)}` : "Not a trade");
 
@@ -255,9 +317,7 @@ export function readTrades(table: Table, mapping: Mapping, order: DateOrder, dec
     if (fee == null) return fail(`Can't read the fee “${feeCell}”`);
     const currency = get("currency") || undefined;
     if (currency && !/^[A-Za-z]{3}$/.test(currency)) return fail(`Unknown currency “${currency}”`);
-    const t = get("date").match(/(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)?/i);
-    const hour = t ? (t[4] ? (+t[1] % 12) + (/pm/i.test(t[4]) ? 12 : 0) : +t[1]) : 0;
-    const time = t ? `${String(hour).padStart(2, "0")}:${t[2]}:${t[3] ?? "00"}` : "";
+    const time = readTime(get("date"));
     // Brokers show sold shares and fees as negative amounts.
     return { ...row, trade: { type, date, time, ticker, shares: Math.abs(shares), price, fee: Math.abs(fee), currency } };
   });
@@ -271,6 +331,7 @@ export const tickerVariants = (ticker: string) => {
 
 /** Expresses a trade in the currency its security is quoted in, or explains why it can't be. */
 export function toTransaction(trade: ParsedTrade, quote: Quote, meta: { id: string; createdAt: number; cash: boolean }): Transaction | string {
+  if (trade.type !== "buy" && trade.type !== "sell") return "Not a buy or sell";
   let factor = 1;
   if (trade.currency) {
     const written = trade.currency === "GBp" || trade.currency === "ZAc" ? trade.currency : trade.currency.toUpperCase();
@@ -295,7 +356,8 @@ export function chronological<T extends { trade?: ParsedTrade }>(rows: T[]): T[]
   return (newestFirst ? [...rows].reverse() : [...rows]).sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
 }
 
-const sameTrade = (t: Transaction) => [t.type, t.date, t.symbol, +(t.shares ?? 0).toFixed(6), +(t.price ?? 0).toFixed(4)].join("|");
+const sameTrade = (t: Transaction) =>
+  isSavings(t.type) ? [t.type, t.date, t.currency, t.interestOn, (t.amount ?? 0).toFixed(2)].join("|") : [t.type, t.date, t.symbol, +(t.shares ?? 0).toFixed(6), +(t.price ?? 0).toFixed(4)].join("|");
 
 /** Ids of transactions already in the portfolio. Two identical trades in the file need two in the portfolio. */
 export function findDuplicates(existing: Transaction[], incoming: Transaction[]): Set<string> {
@@ -312,7 +374,7 @@ export function findDuplicates(existing: Transaction[], incoming: Transaction[])
   return out;
 }
 
-/** Sells that stop adding up once `incoming` is added, by transaction id. */
+/** Sells and savings withdrawals that stop adding up once `incoming` is added, by transaction id. */
 export function newIssues(existing: Transaction[], incoming: Transaction[]): Map<string, string> {
   const before = computeLedger(existing).issues;
   return new Map([...computeLedger([...existing, ...incoming]).issues].filter(([id]) => !before.has(id)));

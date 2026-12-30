@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { QuoteType, SearchResult } from "../../shared/types";
 import { api } from "../lib/api";
 import { money, num, TYPE_LABEL } from "../lib/format";
-import { computeLedger, currencyUnit, type Transaction, type TxType } from "../lib/ledger";
+import { computeLedger, currencyUnit, isSavings, type Transaction, type TxType } from "../lib/ledger";
 import { closeOn } from "../lib/performance";
 import type { Portfolio } from "../lib/portfolio";
 import { newId, today } from "../lib/usePortfolios";
@@ -18,6 +18,12 @@ const TYPES: { type: TxType; label: string }[] = [
   { type: "dividend", label: "Dividend" },
   { type: "deposit", label: "Deposit cash" },
   { type: "withdrawal", label: "Withdraw cash" },
+];
+
+const SAVINGS_TYPES: { type: TxType; label: string }[] = [
+  { type: "save", label: "Move to savings" },
+  { type: "unsave", label: "Take out" },
+  { type: "interest", label: "Interest" },
 ];
 
 interface Security {
@@ -40,7 +46,8 @@ interface Props extends TradeDraft {
 }
 
 const isTrade = (t: TxType) => t === "buy" || t === "sell";
-const isCashOnly = (t: TxType) => t === "deposit" || t === "withdrawal";
+/** Recorded as an amount of money, without a security. */
+const isCashOnly = (t: TxType) => t === "deposit" || t === "withdrawal" || isSavings(t);
 const daysBefore = (date: string, n: number) => {
   const d = new Date(`${date}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() - n);
@@ -69,6 +76,10 @@ export function TradeDialog({ portfolios, portfolioId: initialPortfolio, tx: ini
   const usesCash = portfolio.transactions.some((t) => t.type === "deposit");
   // New trades settle in cash if the portfolio tracks cash; edits keep what the trade had.
   const [settle, setSettle] = useState(initial.id != null ? !!initial.cash : (initial.cash ?? usesCash));
+
+  const [interestOn, setInterestOn] = useState<"savings" | "cash">(initial.interestOn ?? "savings");
+  const [reinvested, setReinvested] = useState(initial.id != null ? !!initial.reinvested : true);
+  const staysInSavings = type === "interest" && interestOn === "savings" && reinvested;
 
   useEffect(() => ref.current?.showModal(), []);
 
@@ -101,7 +112,11 @@ export function TradeDialog({ portfolios, portfolioId: initialPortfolio, tx: ini
     const base = { id, type, date, createdAt };
     if (isCashOnly(type)) {
       const a = n(amount);
-      return a && a > 0 ? { ...base, currency: cashCcy, amount: a } : null;
+      if (!a || a <= 0) return null;
+      const money = { ...base, currency: cashCcy, amount: a };
+      if (!isSavings(type)) return money;
+      const saved = { ...money, name: initial.name, cash: (settle && !staysInSavings) || undefined };
+      return type === "interest" ? { ...saved, interestOn, reinvested: staysInSavings || undefined } : saved;
     }
     if (!security) return null;
     const sec = { symbol: security.symbol, name: quote.data?.name ?? security.name, quoteType: quote.data?.quoteType ?? security.quoteType };
@@ -120,12 +135,12 @@ export function TradeDialog({ portfolios, portfolioId: initialPortfolio, tx: ini
     const others = portfolio.transactions.filter((t) => t.id !== tx.id);
     const before = computeLedger(portfolio.transactions).issues;
     const after = computeLedger([...others, tx]).issues;
-    for (const [id, msg] of after) if (!before.has(id)) return id === tx.id ? msg : `This would break a later sell: ${msg}`;
+    for (const [id, msg] of after) if (!before.has(id)) return id === tx.id ? msg : `This would break a later transaction: ${msg}`;
     return null;
   }, [tx, portfolio]);
 
   const total = tx && isTrade(type) ? (tx.shares! * tx.price! + (type === "buy" ? 1 : -1) * (tx.fee ?? 0)) : undefined;
-  const settleLabel = type === "buy" ? "Pay from cash balance" : type === "sell" ? "Add proceeds to cash balance" : "Add to cash balance";
+  const settleLabel = type === "buy" ? "Pay from cash balance" : type === "save" ? "Take it from the cash balance" : type === "sell" ? "Add proceeds to cash balance" : "Add to cash balance";
 
   return (
     <dialog ref={ref} className="dialog" onClose={onClose} onCancel={onClose}>
@@ -142,7 +157,7 @@ export function TradeDialog({ portfolios, portfolioId: initialPortfolio, tx: ini
 
         {!editing && (
           <div className="segmented wide" role="tablist">
-            {TYPES.map((t) => (
+            {(isSavings(initial.type) ? SAVINGS_TYPES : TYPES).map((t) => (
               <button key={t.type} type="button" role="tab" aria-selected={type === t.type} className={type === t.type ? "active" : ""} onClick={() => setType(t.type)}>
                 {t.label}
               </button>
@@ -229,7 +244,23 @@ export function TradeDialog({ portfolios, portfolioId: initialPortfolio, tx: ini
           </div>
         )}
 
-        {!isCashOnly(type) && (
+        {type === "interest" && (
+          <label>
+            Earned on
+            <select value={interestOn} onChange={(e) => setInterestOn(e.target.value as "savings" | "cash")}>
+              <option value="savings">Savings</option>
+              <option value="cash">Uninvested cash</option>
+            </select>
+          </label>
+        )}
+        {type === "interest" && interestOn === "savings" && (
+          <label className="check">
+            <input type="checkbox" checked={reinvested} onChange={(e) => setReinvested(e.target.checked)} />
+            Stays in savings
+          </label>
+        )}
+
+        {(!isCashOnly(type) || (isSavings(type) && !staysInSavings)) && (
           <label className="check">
             <input type="checkbox" checked={settle} onChange={(e) => setSettle(e.target.checked)} />
             {settleLabel}

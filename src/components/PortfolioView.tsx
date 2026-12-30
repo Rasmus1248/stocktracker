@@ -1,19 +1,20 @@
 import { useMemo, useState } from "react";
 import type { FundHoldings, Quote, SearchResult } from "../../shared/types";
 import { api } from "../lib/api";
-import type { TxType } from "../lib/ledger";
-import { buildView, CASH_PREFIX, isCash, isFund, normalizeCurrency, summarize, viewCurrencies, type Holding } from "../lib/portfolio";
+import { isSavings, type TxType } from "../lib/ledger";
+import { buildView, cashCurrency, isCash, isFund, normalizeCurrency, summarize, viewCurrencies, type Holding } from "../lib/portfolio";
 import { ALL, type usePortfolios } from "../lib/usePortfolios";
 import { useAsync } from "../lib/useAsync";
 import { AllocationCard } from "./AllocationCard";
 import { HoldingsTable } from "./HoldingsTable";
 import { PerformanceCard } from "./PerformanceCard";
+import { SavingsCard } from "./SavingsCard";
 import { SummaryTiles } from "./SummaryTiles";
 import { CURRENCIES, type TradeDraft } from "./TradeDialog";
 import { TransactionsCard } from "./TransactionsCard";
 
-type Section = "holdings" | "performance" | "transactions";
-const SECTIONS: [Section, string][] = [["holdings", "Holdings"], ["performance", "Gain by year"], ["transactions", "Transactions"]];
+type Section = "holdings" | "savings" | "performance" | "transactions";
+const SECTIONS: [Section, string][] = [["holdings", "Holdings"], ["savings", "Savings"], ["performance", "Gain by year"], ["transactions", "Transactions"]];
 
 interface Props {
   store: ReturnType<typeof usePortfolios>;
@@ -57,7 +58,7 @@ export function PortfolioView({ store, onTrade, onImport, onOpen }: Props) {
   const trade = (type: TxType, h?: Holding) =>
     onTrade({
       portfolioId: portfolioFor(h),
-      tx: h && isCash(h) ? { type, currency: h.symbol.slice(CASH_PREFIX.length) } : { type, symbol: h?.symbol, name: h?.name, quoteType: h?.quoteType },
+      tx: h && isCash(h) ? { type, currency: cashCurrency(h) } : { type, symbol: h?.symbol, name: h?.name, quoteType: h?.quoteType },
     });
   const addCost = (h: Holding) => {
     for (const x of shown) {
@@ -99,7 +100,7 @@ export function PortfolioView({ store, onTrade, onImport, onOpen }: Props) {
       )}
       {view.issues > 0 && (
         <p className="warn">
-          {view.issues} {view.issues === 1 ? "sell doesn't" : "sells don't"} add up (more shares sold than held).{" "}
+          {view.issues} {view.issues === 1 ? "transaction doesn't" : "transactions don't"} add up (more sold or withdrawn than was held).{" "}
           <button className="link" onClick={() => setSection("transactions")}>Review transactions</button>
         </p>
       )}
@@ -148,6 +149,17 @@ export function PortfolioView({ store, onTrade, onImport, onOpen }: Props) {
                 )}
               </section>
             </>
+          )}
+          {section === "savings" && (
+            <SavingsCard
+              portfolios={shown}
+              onImport={onImport}
+              onAdd={(type, ccy) => {
+                // With several portfolios on screen, default to the one that already has savings.
+                const target = shown.find((x) => x.transactions.some((t) => isSavings(t.type) && (!ccy || t.currency === ccy))) ?? shown[0];
+                onTrade({ portfolioId: target.id, tx: { type, currency: ccy } });
+              }}
+            />
           )}
           {section === "performance" && (
             <PerformanceCard portfolios={shown} currency={currency} liveValue={summary.missing.length || loading ? undefined : summary.totalValue} />

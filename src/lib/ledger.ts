@@ -5,7 +5,10 @@ import type { QuoteType } from "../../shared/types";
  * balances are all derived from the list. That's what lets you backdate trades and see gains on
  * positions you've already sold.
  */
-export type TxType = "buy" | "sell" | "dividend" | "deposit" | "withdrawal";
+export type TxType = "buy" | "sell" | "dividend" | "deposit" | "withdrawal" | SavingsType;
+/** Moving money into or out of an interest-paying savings account or money market fund, and the interest itself. */
+export type SavingsType = "save" | "unsave" | "interest";
+export const isSavings = (t: TxType): t is SavingsType => t === "save" || t === "unsave" || t === "interest";
 
 export interface Transaction {
   id: string;
@@ -25,10 +28,14 @@ export interface Transaction {
   /** Price per share. Undefined only for holdings imported from before trades were tracked, if no cost was entered. */
   price?: number;
   fee?: number;
-  /** Dividend, deposit or withdrawal total. */
+  /** Total of a dividend, deposit, withdrawal, savings move or interest payment. */
   amount?: number;
-  /** Buy, sell or dividend: settle against the portfolio's cash balance in that currency. */
+  /** Everything but deposits and withdrawals: settle against the portfolio's cash balance in that currency. */
   cash?: boolean;
+  /** Interest: earned on savings, or on uninvested cash. */
+  interestOn?: "savings" | "cash";
+  /** Interest added straight to the savings balance rather than paid out. */
+  reinvested?: boolean;
   /** Tie-breaker for transactions on the same day: the order they were entered. */
   createdAt: number;
 }
@@ -59,6 +66,10 @@ export interface Ledger {
   positions: Map<string, LedgerPosition>;
   /** Cash balance per whole-unit currency. */
   cash: Record<string, number>;
+  /** Savings balance per whole-unit currency. */
+  savings: Record<string, number>;
+  /** Interest received per whole-unit currency. */
+  interest: Record<string, number>;
   sales: Sale[];
   /** Transactions that don't add up, e.g. selling more shares than were held on that date. */
   issues: Map<string, string>;
@@ -81,6 +92,8 @@ export const byDate = (a: Transaction, b: Transaction) =>
 export function computeLedger(transactions: Transaction[], until?: string): Ledger {
   const positions = new Map<string, LedgerPosition>();
   const cash: Record<string, number> = {};
+  const savings: Record<string, number> = {};
+  const interest: Record<string, number> = {};
   const sales: Sale[] = [];
   const issues = new Map<string, string>();
   const addCash = (ccy: string, amount: number) => (cash[ccy] = (cash[ccy] ?? 0) + amount);
@@ -90,6 +103,24 @@ export function computeLedger(transactions: Transaction[], until?: string): Ledg
 
     if (tx.type === "deposit" || tx.type === "withdrawal") {
       addCash(tx.currency, tx.type === "deposit" ? (tx.amount ?? 0) : -(tx.amount ?? 0));
+      continue;
+    }
+    if (isSavings(tx.type)) {
+      const amount = tx.amount ?? 0;
+      const held = savings[tx.currency] ?? 0;
+      if (tx.type === "save") {
+        savings[tx.currency] = held + amount;
+        if (tx.cash) addCash(tx.currency, -amount);
+      } else if (tx.type === "unsave") {
+        if (amount > held + 0.005) issues.set(tx.id, `Takes out ${amount} ${tx.currency} but only ${+held.toFixed(2)} was in savings on ${tx.date}.`);
+        const out = Math.min(amount, held);
+        savings[tx.currency] = held - out;
+        if (tx.cash) addCash(tx.currency, out);
+      } else {
+        interest[tx.currency] = (interest[tx.currency] ?? 0) + amount;
+        if (tx.reinvested) savings[tx.currency] = held + amount;
+        else if (tx.cash) addCash(tx.currency, amount);
+      }
       continue;
     }
     if (!tx.symbol) continue;
@@ -137,7 +168,7 @@ export function computeLedger(transactions: Transaction[], until?: string): Ledg
       if (tx.cash) addCash(cashCcy, proceeds / unit);
     }
   }
-  return { positions, cash, sales, issues };
+  return { positions, cash, savings, interest, sales, issues };
 }
 
 /** Shares of `symbol` held at the end of `date`. */
@@ -151,7 +182,9 @@ export const sharesOn = (transactions: Transaction[], symbol: string, date: stri
 export function externalFlow(tx: Transaction): [currency: string, amount: number] | null {
   if (tx.type === "deposit") return [tx.currency, tx.amount ?? 0];
   if (tx.type === "withdrawal") return [tx.currency, -(tx.amount ?? 0)];
-  if (tx.cash) return null;
+  if (tx.cash || tx.reinvested) return null;
+  if (tx.type === "save") return [tx.currency, tx.amount ?? 0];
+  if (tx.type === "unsave" || tx.type === "interest") return [tx.currency, -(tx.amount ?? 0)];
   if (tx.type === "dividend") return [tx.currency, -(tx.amount ?? 0)]; // paid out to you
   if (tx.price == null) return null;
   const [ccy, unit] = currencyUnit(tx.currency);

@@ -50,7 +50,7 @@ describe("reading files", () => {
 
   it("maps a header with separate price and currency columns", () => {
     const t = readTable("Action,Time,ISIN,Ticker,Name,No. of shares,Price / share,Currency (Price / share),Exchange rate,Total\nMarket buy,2024-01-02 09:00:00,US03,AAPL,Apple,1,180,USD,1,180");
-    expect(t.mapping).toEqual({ type: 0, date: 1, symbol: 3, shares: 5, price: 6, currency: 7 });
+    expect(t.mapping).toEqual({ type: 0, date: 1, symbol: 3, shares: 5, price: 6, currency: 7, amount: 9 });
   });
 
   it("reports trades it can't read instead of guessing", () => {

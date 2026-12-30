@@ -17,6 +17,10 @@ export interface YearRow {
   /** Gains locked in by sells during the year (useful for taxes). */
   realized: number;
   dividends: number;
+  /** Interest from savings and uninvested cash. */
+  interest: number;
+  /** The part of returnPct that came from interest. */
+  interestPct?: number;
   /** False if a price or exchange rate was missing; the gain is then not shown. */
   complete: boolean;
   /** True if an imported holding without a purchase price had to be valued at that day's market price. */
@@ -88,7 +92,7 @@ function valueAt(portfolios: Portfolio[], date: string, base: string, lookup: Lo
       if (close == null || rate == null) return undefined;
       total += (pos.shares * close * rate) / unit;
     }
-    for (const [ccy, amount] of Object.entries(l.cash)) {
+    for (const [ccy, amount] of [...Object.entries(l.cash), ...Object.entries(l.savings)]) {
       const rate = lookup.fx(ccy, date);
       if (rate == null) return undefined;
       total += amount * rate;
@@ -157,16 +161,19 @@ export function yearlyPerformance(
       realized += ((s.gain / unit) * (lookup.fx(ccy, s.tx.date) ?? 0));
     }
     let dividends = 0;
+    let interest = 0;
     for (const tx of txs) {
       if (tx.type === "dividend" && inYear(tx.date)) dividends += (tx.amount ?? 0) * (lookup.fx(tx.currency, tx.date) ?? 0);
+      if (tx.type === "interest" && inYear(tx.date)) interest += (tx.amount ?? 0) * (lookup.fx(tx.currency, tx.date) ?? 0);
     }
 
     const complete = startValue != null && endValue != null && netFlows != null;
     const gain = complete ? endValue! - startValue! - netFlows! : undefined;
     const denom = complete ? startValue! + weighted : 0;
     rows.push({
-      year, startValue, endValue, netFlows, gain, realized, dividends, complete, estimated,
+      year, startValue, endValue, netFlows, gain, realized, dividends, interest, complete, estimated,
       returnPct: gain != null && denom > 0 ? (gain / denom) * 100 : undefined,
+      interestPct: interest && denom > 0 ? (interest / denom) * 100 : undefined,
     });
   }
   return rows;

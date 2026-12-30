@@ -7,6 +7,7 @@ A web app for tracking stock portfolios.
 - **Trades and full history.** Record buys and sells (including partial sells and buying more), dividends, and cash deposits and withdrawals, on any date, so you can backfill your whole history. Backdated trades are prefilled with that day's closing price. Holdings, average cost (fees included), realized gains and cash balances are all worked out from the trades. A sell that would exceed the shares held on that date is rejected.
 - **Import trades.** Load a CSV file exported from your broker, or paste rows of `date, buy/sell, ticker, shares, price, fee`. Column names, delimiter, date order and decimal mark are detected and can be changed, and you check a preview before anything is added. See [Importing trades](#importing-trades).
 - **Cash.** Deposit cash, then choose per trade whether it's paid from (or paid into) the cash balance. Cash shows up as a holding and in the allocation chart.
+- **Savings and interest.** Money in savings is kept apart from investments. The Savings tab shows, per year, the average balance, interest earned, what that is in percent, and the yearly rate. Gain by year shows how much of the return came from interest.
 - **Gain by year.** For every calendar year: value at the start and end, money put in or taken out, the gain (including positions sold during the year and dividends), the return, and realized gains.
 - **Key metrics.** Totals for value, today's change, unrealized and realized gain, and value-weighted dividend yield. For each holding: price, day change, value, weight, gain/loss, market cap, P/E, EPS, dividend yield and 52-week range. Click a ticker to see more, such as forward P/E, price/book, volume, and expense ratio and top holdings for funds.
 - **Allocation chart.** A donut chart and ranked list showing what share of the portfolio each position makes up. If the portfolio holds ETFs or funds, a toggle switches between showing **each fund as one slice** and **splitting funds into the stocks they hold**. In the split view, a stock held both directly and through a fund is merged into one slice. Hover a slice to see where it comes from. Use **Show top 10 / 20 / 50 / 100** to choose how many positions get their own slice; the rest are grouped as "Other".
@@ -44,10 +45,11 @@ date,type,ticker,shares,price,fee
 2024-06-03,sell,AAPL,4,194,1
 ```
 
-- Only buys and sells are imported. Dividends, deposits, splits and other rows are listed as skipped.
+- Buys, sells and interest are imported. Dividends, deposits, splits and other rows are listed as skipped.
+- **Lightyear savings** appear in its file as trades in a money market fund priced at 1.00 (such as `BRICEKSP` or `ICSUSSDP`), plus `Distribution` rows. These are imported as savings and interest, after Lightyear's fee. Any other ticker that always trades at exactly 1 can be marked as savings by hand.
 - Tickers are looked up on Yahoo Finance. Outside the US these need an exchange suffix (`VOD.L`, `SAP.DE`), so check the matched names and use **Change** where needed.
 - Trades already in the portfolio are left unticked, so importing an overlapping export is safe.
-- Sells of more shares than the portfolio held must be left out, or the missing buys added first.
+- Sells or savings withdrawals of more than the portfolio held must be left out, or the missing buys added first.
 - Fees are read in the same currency as the price.
 
 ## Deploying to Vercel
@@ -80,7 +82,7 @@ server/            Express API (search, quotes, FX, price history, fund holdings
   store.ts         Sync storage: Upstash Redis or local JSON files
   providers/       yahoo.ts (live data) and demo.ts (offline sample data)
 shared/types.ts    Types shared by server and client
-src/lib/           ledger.ts (trades → holdings, cost, realized gains, cash), performance.ts (gain by year), importCsv.ts,
+src/lib/           ledger.ts (trades → holdings, cost, realized gains, cash), performance.ts (gain by year), importCsv.ts, savings.ts (interest and rates),
                    portfolio.ts (valuation, allocation), API client, portfolio store with sync — all with tests
 src/components/    React UI
 ```

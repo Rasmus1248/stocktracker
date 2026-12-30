@@ -3,17 +3,18 @@ import type { Quote } from "../../shared/types";
 import { api } from "../lib/api";
 import { money, num } from "../lib/format";
 import {
-  chronological, decodeFile, detectDateOrder, detectDecimalMark, FIELDS, findDuplicates, newIssues, readTable, readTrades,
-  tickerVariants, toTransaction, type DateOrder, type DecimalMark, type Field, type Mapping,
+  chronological, decodeFile, detectDateOrder, detectDecimalMark, FIELDS, findDuplicates, findSavings, newIssues, readTable, readTrades,
+  tickerVariants, toSavings, toTransaction, type DateOrder, type DecimalMark, type Field, type Mapping,
 } from "../lib/importCsv";
-import type { Transaction } from "../lib/ledger";
+import { isSavings, type Transaction } from "../lib/ledger";
 import type { Portfolio } from "../lib/portfolio";
 import { newId, today } from "../lib/usePortfolios";
 import { useAsync } from "../lib/useAsync";
 import { SearchBox } from "./SearchBox";
+import { TX_LABEL } from "./TransactionsCard";
 
 const FIELD_LABEL: Record<Field, string> = {
-  date: "Date", type: "Buy / sell", symbol: "Ticker", shares: "Shares", price: "Price per share", fee: "Fee", currency: "Currency",
+  date: "Date", type: "Buy / sell", symbol: "Ticker", shares: "Shares", price: "Price per share", fee: "Fee", currency: "Currency", amount: "Amount (interest)",
 };
 const REQUIRED: Field[] = ["date", "symbol", "shares", "price"];
 const MAX_BYTES = 5_000_000;
@@ -52,6 +53,7 @@ export function ImportDialog({ portfolios, portfolioId: initialPortfolio, onImpo
   const [orderEdit, setOrder] = useState<DateOrder>();
   const [decimalEdit, setDecimal] = useState<DecimalMark>();
   const [symbols, setSymbols] = useState<Record<string, string>>({});
+  const [savingsEdits, setSavingsEdits] = useState<Record<string, boolean>>({});
   const [changing, setChanging] = useState<string>();
   const [ticks, setTicks] = useState<Record<string, boolean>>({});
   const [settle, setSettle] = useState<boolean>();
@@ -62,6 +64,7 @@ export function ImportDialog({ portfolios, portfolioId: initialPortfolio, onImpo
     setOrder(undefined);
     setDecimal(undefined);
     setSymbols({});
+    setSavingsEdits({});
     setChanging(undefined);
     setTicks({});
     setText(content);
@@ -93,7 +96,7 @@ export function ImportDialog({ portfolios, portfolioId: initialPortfolio, onImpo
 
   const detected = useMemo(() => {
     const column = (f: Field) => (mapping[f] == null || !table ? [] : table.rows.map((r) => r.cells[mapping[f]!] ?? ""));
-    return { order: detectDateOrder(column("date")), decimal: detectDecimalMark([...column("shares"), ...column("price"), ...column("fee")]) };
+    return { order: detectDateOrder(column("date")), decimal: detectDecimalMark([...column("shares"), ...column("price"), ...column("fee"), ...column("amount")]) };
   }, [table, mapping]);
   const order = orderEdit ?? detected.order;
   const decimal = decimalEdit ?? detected.decimal;
@@ -103,11 +106,15 @@ export function ImportDialog({ portfolios, portfolioId: initialPortfolio, onImpo
     [table, mapping, missing.length, order, decimal],
   );
   const failed = rows.filter((r) => r.error);
-  const skipped = rows.filter((r) => r.skipped);
-  const tradeRows = useMemo(() => chronological(rows.filter((r) => r.trade)), [rows]);
-  const tickers = useMemo(() => [...new Set(tradeRows.map((r) => r.trade!.ticker))].sort(), [tradeRows]);
+  const { candidates, savings: detectedSavings } = useMemo(() => findSavings(rows), [rows]);
+  const inSavings = (ticker: string) => candidates.has(ticker) && (savingsEdits[ticker] ?? detectedSavings.has(ticker));
+  // Payouts from anything but savings are dividends, which aren't imported.
+  const isPayout = (r: (typeof rows)[number]) => r.trade?.type === "distribution" && !inSavings(r.trade.ticker);
+  const skipped = rows.filter((r) => r.skipped || isPayout(r));
+  const tradeRows = chronological(rows.filter((r) => r.trade && !isPayout(r)));
+  const tickers = [...new Set(tradeRows.filter((r) => r.trade!.type !== "interest").map((r) => r.trade!.ticker))].sort();
 
-  const wanted = [...new Set([...tickers.flatMap(tickerVariants), ...Object.values(symbols)])].filter((s) => !s.includes(",")).sort();
+  const wanted = [...new Set([...tickers.filter((t) => !inSavings(t)).flatMap(tickerVariants), ...Object.values(symbols)])].filter((s) => !s.includes(",")).sort();
   const quotes = useAsync(wanted.length ? wanted.join(",") : null, () => loadQuotes(wanted));
   const quoteFor = (ticker: string): Quote | undefined => {
     const options = symbols[ticker] ? [symbols[ticker].toUpperCase()] : tickerVariants(ticker);
@@ -116,26 +123,30 @@ export function ImportDialog({ portfolios, portfolioId: initialPortfolio, onImpo
 
   const entries = tradeRows.map((row, i) => {
     const trade = row.trade!;
-    const quote = quoteFor(trade.ticker);
+    const saving = trade.type === "interest" || inSavings(trade.ticker);
+    const quote = saving ? undefined : quoteFor(trade.ticker);
     const id = `${batch.id}-${row.line}`;
-    const tx = quote ? toTransaction(trade, quote, { id, createdAt: batch.createdAt + i, cash }) : `Security “${trade.ticker}” not found`;
-    return typeof tx === "string" ? { id, trade, problem: tx } : { id, trade, tx };
+    const meta = { id, createdAt: batch.createdAt + i, cash };
+    const tx = saving ? toSavings(trade, meta) : quote ? toTransaction(trade, quote, meta) : `Security “${trade.ticker}” not found`;
+    return typeof tx === "string" ? { id, trade, saving, problem: tx } : { id, trade, saving, tx };
   });
   const ready = entries.flatMap((e) => (e.tx ? [e.tx] : []));
   const duplicates = findDuplicates(portfolio.transactions, ready);
   const isTicked = (tx: Transaction) => ticks[tx.id] ?? !duplicates.has(tx.id);
   const chosen = ready.filter(isTicked);
   const issues = newIssues(portfolio.transactions, chosen);
-  const unmatched = quotes.loading ? 0 : entries.filter((e) => !e.tx).length;
+  const unmatched = quotes.loading ? 0 : entries.filter((e) => !e.tx && !e.saving).length;
+  const interest: Record<string, number> = {};
+  for (const t of chosen) if (t.type === "interest") interest[t.currency] = (interest[t.currency] ?? 0) + t.amount!;
 
-  /** Untick sells until everything left adds up. */
+  /** Untick sells and savings withdrawals until everything left adds up. */
   const leaveOutSells = () => {
     let keep = chosen;
     for (let bad = issues; bad.size > 0; bad = newIssues(portfolio.transactions, keep)) {
       const [id] = bad.keys();
       // If a sell already in the portfolio breaks, an imported sell before it used up its shares.
       const broken = portfolio.transactions.find((t) => t.id === id);
-      const drop = broken ? keep.filter((t) => t.type === "sell" && t.symbol === broken.symbol && t.date <= broken.date).at(-1)?.id : id;
+      const drop = broken ? keep.filter((t) => t.type === broken.type && t.symbol === broken.symbol && (t.symbol || t.currency === broken.currency) && t.date <= broken.date).at(-1)?.id : id;
       if (!drop) break;
       keep = keep.filter((t) => t.id !== drop);
     }
@@ -144,6 +155,11 @@ export function ImportDialog({ portfolios, portfolioId: initialPortfolio, onImpo
   };
 
   const columnName = (i: number) => table?.header?.[i] || `Column ${i + 1}${table?.rows[0]?.cells[i] ? ` (${table.rows[0].cells[i].slice(0, 20)})` : ""}`;
+  const describe = (txs: Transaction[]) => {
+    const savings = txs.filter((t) => isSavings(t.type)).length;
+    const parts = [txs.length - savings > 0 && plural(txs.length - savings, "trade"), savings > 0 && plural(savings, "savings row")];
+    return parts.filter(Boolean).join(" and ") || "0 trades";
+  };
   const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
   return (
@@ -156,7 +172,7 @@ export function ImportDialog({ portfolios, portfolioId: initialPortfolio, onImpo
 
         {done ? (
           <>
-            <p role="status">Added {plural(done.length, "trade")} to “{portfolio.name}”.</p>
+            <p role="status">Added {describe(done)} to “{portfolio.name}”.</p>
             <div className="row end">
               <button onClick={() => { onUndo(portfolio.id, done.map((t) => t.id)); setDone(null); }}>Undo import</button>
               <button className="primary" onClick={onClose}>Done</button>
@@ -233,6 +249,15 @@ export function ImportDialog({ portfolios, portfolioId: initialPortfolio, onImpo
                 {quotes.error && <p className="error small" role="alert">Couldn't look up tickers: {quotes.error}</p>}
                 <ul className="import-securities">
                   {tickers.map((t) => {
+                    if (inSavings(t)) {
+                      return (
+                        <li key={t} className="row">
+                          <strong>{t}</strong>
+                          <span className="grow muted">Savings: imported as money in savings, with its interest</span>
+                          <button className="link" onClick={() => setSavingsEdits((s) => ({ ...s, [t]: false }))}>Not savings</button>
+                        </li>
+                      );
+                    }
                     const q = quoteFor(t);
                     return (
                       <li key={t}>
@@ -241,6 +266,7 @@ export function ImportDialog({ portfolios, portfolioId: initialPortfolio, onImpo
                           <span className={`grow ${q || quotes.loading ? "muted" : "error"}`}>
                             {q ? `${q.symbol !== t ? `${q.symbol} · ` : ""}${q.name} · ${q.exchange} · ${q.currency}` : quotes.loading ? "Looking up…" : "Not found"}
                           </span>
+                          {candidates.has(t) && <button className="link" onClick={() => setSavingsEdits((s) => ({ ...s, [t]: true }))}>It's savings</button>}
                           <button className="link" onClick={() => setChanging(changing === t ? undefined : t)}>{changing === t ? "Cancel" : q ? "Change" : "Find"}</button>
                         </div>
                         {changing === t && (
@@ -253,8 +279,8 @@ export function ImportDialog({ portfolios, portfolioId: initialPortfolio, onImpo
               </section>
             )}
 
-            {rows.length > 0 && entries.length === 0 && <p className="warn">No buys or sells found. Check that the columns above are right.</p>}
-            {entries.length > 0 && (
+            {rows.length > 0 && entries.length === 0 && <p className="warn">No buys, sells or interest found. Check that the columns above are right.</p>}
+            {entries.some((e) => !e.saving) && (
               <section>
                 <h3>Trades</h3>
                 <div className="import-preview">
@@ -266,7 +292,7 @@ export function ImportDialog({ portfolios, portfolioId: initialPortfolio, onImpo
                       </tr>
                     </thead>
                     <tbody>
-                      {entries.map(({ id, trade, tx, problem }) => {
+                      {entries.filter((e) => !e.saving).map(({ id, trade, tx, problem }) => {
                         const issue = tx && issues.get(tx.id);
                         const note = problem ? (quotes.loading ? undefined : problem) : issue;
                         return (
@@ -299,6 +325,49 @@ export function ImportDialog({ portfolios, portfolioId: initialPortfolio, onImpo
               </section>
             )}
 
+            {entries.some((e) => e.saving) && (
+              <section>
+                <h3>Savings and interest</h3>
+                <p className="muted small import-savings-note">
+                  Kept apart from your trades, under the Savings tab.
+                  {Object.keys(interest).length > 0 && <> Interest in this file: <strong>{Object.entries(interest).map(([c, v]) => money(v, c)).join(" + ")}</strong>, after fees.</>}
+                </p>
+                <div className="import-preview">
+                  <table>
+                    <thead>
+                      <tr><th aria-label="Import" /><th>Date</th><th>Type</th><th>From</th><th className="num">Amount</th></tr>
+                    </thead>
+                    <tbody>
+                      {entries.filter((e) => e.saving).map(({ id, trade, tx, problem }) => {
+                        const note = problem ?? (tx && issues.get(tx.id));
+                        return (
+                          <tr key={id} className={note ? "has-issue" : ""}>
+                            <td>
+                              <input
+                                type="checkbox"
+                                aria-label={`Import ${tx ? TX_LABEL[tx.type] : trade.type} ${trade.date}`}
+                                disabled={!tx}
+                                checked={!!tx && isTicked(tx)}
+                                onChange={(e) => setTicks((s) => ({ ...s, [id]: e.target.checked }))}
+                              />
+                            </td>
+                            <td className="nowrap">{trade.date}</td>
+                            <td><span className={`tx-type ${tx?.type ?? ""}`}>{tx ? TX_LABEL[tx.type] : trade.type}</span></td>
+                            <td>
+                              {trade.ticker || "Uninvested cash"}
+                              {tx && duplicates.has(tx.id) && <div className="muted small">Already in this portfolio</div>}
+                              {note && <div className="error small">{note}</div>}
+                            </td>
+                            <td className="num">{tx ? money(tx.amount, tx.currency) : num(trade.amount ?? trade.shares * trade.price)}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            )}
+
             {failed.length > 0 && (
               <details open>
                 <summary className="error">{plural(failed.length, "row")} couldn't be read and won't be imported</summary>
@@ -307,22 +376,22 @@ export function ImportDialog({ portfolios, portfolioId: initialPortfolio, onImpo
             )}
             {skipped.length > 0 && (
               <details>
-                <summary className="muted">{plural(skipped.length, "row")} skipped (not a buy or sell)</summary>
-                <ul className="small muted">{skipped.map((r) => <li key={r.line}>Line {r.line}: {r.skipped}</li>)}</ul>
+                <summary className="muted">{plural(skipped.length, "row")} skipped (not a buy, sell or interest)</summary>
+                <ul className="small muted">{skipped.map((r) => <li key={r.line}>Line {r.line}: {r.skipped ?? `Payout from ${r.trade!.ticker}`}</li>)}</ul>
               </details>
             )}
             {unmatched > 0 && <p className="warn small">{plural(unmatched, "trade")} will be left out until the security is matched above.</p>}
             {issues.size > 0 && (
               <p className="warn small" role="alert">
-                {plural(issues.size, "sell")} would sell more shares than this portfolio held{[...issues.keys()].some((id) => portfolio.transactions.some((t) => t.id === id)) ? ", including one already recorded" : ""}.
-                The buys may be missing from this file.{" "}
-                <button className="link" onClick={leaveOutSells}>Leave out sells that don't add up</button>
+                {plural(issues.size, "row")} would sell or take out more than this portfolio held{[...issues.keys()].some((id) => portfolio.transactions.some((t) => t.id === id)) ? ", including one already recorded" : ""}.
+                Earlier buys or savings may be missing from this file.{" "}
+                <button className="link" onClick={leaveOutSells}>Leave out rows that don't add up</button>
               </p>
             )}
 
             <label className="check">
               <input type="checkbox" checked={cash} onChange={(e) => setSettle(e.target.checked)} />
-              Pay for buys from the cash balance and add sell proceeds to it
+              Pay for buys and savings from the cash balance, and add sell proceeds and interest to it
             </label>
             <div className="row end">
               <button onClick={onClose}>Cancel</button>
@@ -331,7 +400,7 @@ export function ImportDialog({ portfolios, portfolioId: initialPortfolio, onImpo
                 disabled={chosen.length === 0 || issues.size > 0 || quotes.loading}
                 onClick={() => { onImport(portfolio.id, chosen); setDone(chosen); }}
               >
-                {quotes.loading ? "Looking up tickers…" : `Import ${plural(chosen.length, "trade")}`}
+                {quotes.loading ? "Looking up tickers…" : `Import ${describe(chosen)}`}
               </button>
             </div>
           </>

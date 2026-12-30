@@ -25,6 +25,11 @@ export interface Holding {
 }
 
 export const CASH_PREFIX = "CASH:";
+export const SAVINGS_PREFIX = "SAVINGS:";
+/** Currency of a cash or savings holding. */
+export const cashCurrency = (h: { symbol: string }) => h.symbol.slice(h.symbol.indexOf(":") + 1);
+export const isSavingsHolding = (h: { symbol: string }) => h.symbol.startsWith(SAVINGS_PREFIX);
+/** Cash balances and savings: holdings without a market price. */
 export const isCash = (h: { quoteType: QuoteType }) => h.quoteType === "CASH";
 export const isFund = (t: QuoteType) => t === "ETF" || t === "MUTUALFUND";
 
@@ -41,6 +46,8 @@ export interface PortfolioView {
   realized: Record<string, number>;
   /** Dividends received, by currency. */
   dividends: Record<string, number>;
+  /** Interest received, by currency. */
+  interest: Record<string, number>;
   issues: number;
 }
 
@@ -50,6 +57,7 @@ export function buildView(portfolios: Portfolio[]): PortfolioView {
   const bySymbol = new Map<string, Holding & { cost?: number }>();
   const realized: Record<string, number> = {};
   const dividends: Record<string, number> = {};
+  const interest: Record<string, number> = {};
   let issues = 0;
 
   for (const p of portfolios) {
@@ -73,14 +81,18 @@ export function buildView(portfolios: Portfolio[]): PortfolioView {
         if (note) h.note = h.note ? `${h.note} · ${note}` : note;
       }
     }
-    for (const [ccy, amount] of Object.entries(ledger.cash)) {
+    for (const [ccy, v] of Object.entries(ledger.interest)) add(interest, ccy, v);
+    const balances = [
+      ...Object.entries(ledger.cash).map(([ccy, amount]) => ({ key: CASH_PREFIX + ccy, name: `Cash (${ccy})`, amount })),
+      ...Object.entries(ledger.savings).map(([ccy, amount]) => ({ key: SAVINGS_PREFIX + ccy, name: `Savings (${ccy})`, amount })),
+    ];
+    for (const { key, name, amount } of balances) {
       if (Math.abs(amount) < 0.005) continue;
-      const key = CASH_PREFIX + ccy;
       const h = bySymbol.get(key);
       if (h) {
         h.shares += amount;
         h.portfolios.push(p.name);
-      } else bySymbol.set(key, { symbol: key, name: `Cash (${ccy})`, quoteType: "CASH", shares: amount, portfolios: [p.name] });
+      } else bySymbol.set(key, { symbol: key, name, quoteType: "CASH", shares: amount, portfolios: [p.name] });
     }
   }
 
@@ -88,15 +100,16 @@ export function buildView(portfolios: Portfolio[]): PortfolioView {
     ...h,
     avgCost: !isCash(h) && cost != null && h.shares > 0 ? cost / h.shares : undefined,
   }));
-  return { holdings, realized, dividends, issues };
+  return { holdings, realized, dividends, interest, issues };
 }
 
 /** Currencies a view needs FX rates for, besides those of its quotes. */
 export function viewCurrencies(view: PortfolioView): string[] {
   const set = new Set<string>();
-  for (const h of view.holdings) if (isCash(h)) set.add(h.symbol.slice(CASH_PREFIX.length));
+  for (const h of view.holdings) if (isCash(h)) set.add(cashCurrency(h));
   for (const c of Object.keys(view.realized)) set.add(currencyUnit(c)[0]);
   for (const c of Object.keys(view.dividends)) set.add(currencyUnit(c)[0]);
+  for (const c of Object.keys(view.interest)) set.add(c);
   return [...set];
 }
 
@@ -115,12 +128,16 @@ export interface Position {
 export interface PortfolioSummary {
   positions: Position[];
   totalValue: number;
+  /** Cash, not counting savings. */
   cashValue: number;
+  savingsValue: number;
+  /** All-time interest, at today's exchange rates. */
+  interest: number;
   /** Unrealized gain on holdings with a known cost. */
   totalCost: number;
   totalGain: number;
   totalGainPercent?: number;
-  /** All-time realized gains plus dividends, at today's exchange rates. */
+  /** All-time realized gains, dividends and interest, at today's exchange rates. */
   realizedGain: number;
   dayChange: number;
   dayChangePercent?: number;
@@ -132,7 +149,7 @@ export function summarize(view: PortfolioView, quotes: Record<string, Quote>, fx
   const missing: string[] = [];
   const positions: Position[] = view.holdings.map((holding) => {
     if (isCash(holding)) {
-      const rate = fx[holding.symbol.slice(CASH_PREFIX.length)];
+      const rate = fx[cashCurrency(holding)];
       if (rate == null) {
         missing.push(holding.name);
         return { holding };
@@ -164,7 +181,9 @@ export function summarize(view: PortfolioView, quotes: Record<string, Quote>, fx
 
   const totalValue = positions.reduce((s, p) => s + (p.value ?? 0), 0);
   for (const p of positions) if (p.value != null && totalValue > 0) p.weight = p.value / totalValue;
-  const cashValue = positions.filter((p) => isCash(p.holding)).reduce((s, p) => s + (p.value ?? 0), 0);
+  const sum = (ps: Position[]) => ps.reduce((s, p) => s + (p.value ?? 0), 0);
+  const savingsValue = sum(positions.filter((p) => isSavingsHolding(p.holding)));
+  const cashValue = sum(positions.filter((p) => isCash(p.holding))) - savingsValue;
 
   const withCost = positions.filter((p) => p.cost != null);
   const totalCost = withCost.reduce((s, p) => s + p.cost!, 0);
@@ -178,6 +197,10 @@ export function summarize(view: PortfolioView, quotes: Record<string, Quote>, fx
     if (fx[whole] != null) realizedGain += v * fx[whole];
   }
 
+  let interest = 0;
+  for (const [ccy, amount] of Object.entries(view.interest)) interest += amount * (fx[ccy] ?? 0);
+  realizedGain += interest;
+
   const yieldBase = positions.filter((p) => p.value != null && !isCash(p.holding));
   const invested = yieldBase.reduce((s, p) => s + p.value!, 0);
   const weightedDividendYield =
@@ -187,6 +210,8 @@ export function summarize(view: PortfolioView, quotes: Record<string, Quote>, fx
     positions,
     totalValue,
     cashValue,
+    savingsValue,
+    interest,
     totalCost,
     totalGain,
     totalGainPercent: totalCost > 0 ? (totalGain / totalCost) * 100 : undefined,

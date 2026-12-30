@@ -2,7 +2,7 @@ import { useState } from "react";
 import { compact, money, num, pct, signedMoney, TYPE_LABEL, trend } from "../lib/format";
 import type { Holding, Position } from "../lib/portfolio";
 import type { TxType } from "../lib/ledger";
-import { CASH_PREFIX, isCash } from "../lib/portfolio";
+import { cashCurrency, isCash, isSavingsHolding } from "../lib/portfolio";
 import { NOTE_MAX } from "./TradeDialog";
 import { RangeBar } from "./MetricsGrid";
 
@@ -76,18 +76,18 @@ export function HoldingsTable({ positions, currency, onTrade, onAddCost, onOpen,
             isCash(h) ? (
               <tr key={h.symbol} className="cash-row">
                 <td>
-                  <span className="sym">{h.name}</span> <span className="tag">Cash</span>
+                  <span className="sym">{h.name}</span> <span className="tag">{isSavingsHolding(h) ? "Savings" : "Cash"}</span>
                   {showPortfolios && <div className="muted small">{h.portfolios.join(", ")}</div>}
                 </td>
-                <td className="num">{money(h.shares, h.symbol.slice(CASH_PREFIX.length))}</td>
+                <td className="num">{money(h.shares, cashCurrency(h))}</td>
                 <td className="num">—</td>
                 <td className="num">—</td>
                 <td className="num">{money(value, currency)}</td>
                 <td className="num">{pct(weight != null ? weight * 100 : undefined, 1)}</td>
                 <td colSpan={6} />
                 <td className="actions">
-                  <button className="ghost small" onClick={() => onTrade(h, "deposit")}>Deposit</button>
-                  <button className="ghost small" onClick={() => onTrade(h, "withdrawal")}>Withdraw</button>
+                  <button className="ghost small" onClick={() => onTrade(h, isSavingsHolding(h) ? "save" : "deposit")}>Deposit</button>
+                  <button className="ghost small" onClick={() => onTrade(h, isSavingsHolding(h) ? "unsave" : "withdrawal")}>Withdraw</button>
                 </td>
               </tr>
             ) : (

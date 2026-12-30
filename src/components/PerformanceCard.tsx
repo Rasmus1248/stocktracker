@@ -52,6 +52,7 @@ export function PerformanceCard({ portfolios, currency, liveValue }: Props) {
                   <th className="num">Return</th>
                   <th className="num">Realized</th>
                   <th className="num">Dividends</th>
+                  <th className="num">Interest</th>
                 </tr>
               </thead>
               <tbody>
@@ -71,6 +72,10 @@ export function PerformanceCard({ portfolios, currency, liveValue }: Props) {
                     <td className={`num delta ${trend(r.returnPct)}`}>{pct(r.returnPct, 1, true)}</td>
                     <td className={`num delta ${trend(r.realized)}`}>{r.realized ? signedMoney(r.realized, currency) : "—"}</td>
                     <td className="num">{r.dividends ? money(r.dividends, currency) : "—"}</td>
+                    <td className="num">
+                      {r.interest ? money(r.interest, currency) : "—"}
+                      {r.interestPct != null && <div className="muted small">{pct(r.interestPct, 2, true)}</div>}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -78,8 +83,9 @@ export function PerformanceCard({ portfolios, currency, liveValue }: Props) {
           </div>
           <p className="muted small">
             <strong>Gain</strong> = value at end − value at start − money you put in (or + money you took out). It includes
-            positions you sold during the year, dividends and cash. <strong>Return</strong> weights deposits by how long they were
+            positions you sold during the year, dividends, interest and cash. <strong>Return</strong> weights deposits by how long they were
             invested. <strong>Realized</strong> is the gain locked in by sells that year, measured against your average purchase price.
+            {" "}<strong>Interest</strong> shows how many percentage points of the return came from savings and uninvested cash.
             Past values use closing prices on 31 December.
           </p>
           {failed.length > 0 && <p className="warn small">No price history for {failed.join(", ")}, so some years can't be calculated.</p>}

@@ -3,7 +3,7 @@ import type { PortfolioSummary } from "../lib/portfolio";
 
 export function SummaryTiles({ s, currency }: { s: PortfolioSummary; currency: string }) {
   const tiles = [
-    { label: "Total value", value: money(s.totalValue, currency), sub: s.cashValue ? `incl. ${money(s.cashValue, currency)} cash` : undefined },
+    { label: "Total value", value: money(s.totalValue, currency), sub: [s.cashValue && `${money(s.cashValue, currency)} cash`, s.savingsValue && `${money(s.savingsValue, currency)} savings`].filter(Boolean).join(", ").replace(/^(?=.)/, "incl. ") || undefined },
     { label: "Today", value: signedMoney(s.dayChange, currency), sub: pct(s.dayChangePercent, 2, true), t: trend(s.dayChange) },
     {
       label: "Unrealized gain",
@@ -14,7 +14,7 @@ export function SummaryTiles({ s, currency }: { s: PortfolioSummary; currency: s
     {
       label: "Realized gain",
       value: signedMoney(s.realizedGain, currency),
-      sub: "From sells and dividends, all time",
+      sub: s.interest ? `incl. ${money(s.interest, currency)} interest, all time` : "From sells and dividends, all time",
       t: trend(s.realizedGain),
     },
     { label: "Dividend yield", value: pct(s.weightedDividendYield), sub: "Value-weighted" },
