@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { money, num, signedMoney, trend } from "../lib/format";
-import { byDate, computeLedger, currencyUnit, isSavings, type Transaction, type TxType } from "../lib/ledger";
+import { byDate, computeLedger, currencyUnit, isDelisted, isSavings, type Transaction, type TxType } from "../lib/ledger";
 import type { Portfolio } from "../lib/portfolio";
 
 export const TX_LABEL: Record<TxType, string> = { buy: "Buy", sell: "Sell", dividend: "Dividend", deposit: "Deposit", withdrawal: "Withdrawal", save: "To savings", unsave: "From savings", interest: "Interest" };
@@ -79,6 +79,7 @@ export function TransactionsCard({ portfolios, showPortfolio, onEdit, onAdd }: P
                     </td>
                     <td>
                       {tx.symbol ? <span className="sym">{tx.symbol}</span> : <span className="muted">{isSavings(tx.type) && tx.interestOn !== "cash" ? "Savings" : "Cash"} ({tx.currency}){tx.name ? ` · ${tx.name}` : ""}</span>}
+                      {tx.symbol && isDelisted(tx.symbol) && tx.name && <div className="muted small">{tx.name}</div>}
                       {issue && <div className="error small">⚠ {issue}</div>}
                       {tx.symbol && tx.price == null && tx.type === "buy" && <div className="muted small">Imported holding · no purchase price</div>}
                     </td>

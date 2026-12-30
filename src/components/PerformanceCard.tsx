@@ -68,6 +68,7 @@ export function PerformanceCard({ portfolios, currency, liveValue }: Props) {
                     <td className={`num delta ${trend(r.gain)}`}>
                       <strong>{r.complete ? signedMoney(r.gain, currency) : "—"}</strong>
                       {r.estimated && <span className="muted" title="Includes holdings without a purchase price, valued at that day's market price."> *</span>}
+                      {r.delisted && <span className="muted" title="Includes a delisted company, valued at its latest trade price."> †</span>}
                     </td>
                     <td className={`num delta ${trend(r.returnPct)}`}>{pct(r.returnPct, 1, true)}</td>
                     <td className={`num delta ${trend(r.realized)}`}>{r.realized ? signedMoney(r.realized, currency) : "—"}</td>
@@ -89,6 +90,7 @@ export function PerformanceCard({ portfolios, currency, liveValue }: Props) {
             Past values use closing prices on 31 December.
           </p>
           {failed.length > 0 && <p className="warn small">No price history for {failed.join(", ")}, so some years can't be calculated.</p>}
+          {rows.some((r) => r.delisted) && <p className="muted small">† A delisted company was held at the start or end of the year. It has no price history, so it's valued at your latest trade price. The gain over all years together is still exact once it's sold.</p>}
           {rows.some((r) => r.estimated) && <p className="muted small">* Includes holdings with no purchase price, valued at the market price on the day they were added.</p>}
         </>
       )}

@@ -1,5 +1,5 @@
 import type { FundHoldings, Quote, QuoteType } from "../../shared/types";
-import { computeLedger, currencyUnit, type Transaction } from "./ledger";
+import { computeLedger, currencyUnit, isDelisted, type Transaction } from "./ledger";
 
 export interface Portfolio {
   id: string;
@@ -20,6 +20,8 @@ export interface Holding {
   /** Average cost per share including fees, in the security's quote currency. Undefined if unknown. */
   avgCost?: number;
   note?: string;
+  /** Delisted companies only: currency and price of the last trade, standing in for a quote. */
+  lastTrade?: { currency: string; price: number };
   /** Names of the portfolios holding it (shown in the combined view). */
   portfolios: string[];
 }
@@ -73,6 +75,7 @@ export function buildView(portfolios: Portfolio[]): PortfolioView {
         bySymbol.set(pos.symbol, {
           symbol: pos.symbol, name: pos.name, quoteType: pos.quoteType, shares: pos.shares, cost: pos.cost,
           note, portfolios: [p.name],
+          lastTrade: isDelisted(pos.symbol) ? { currency: pos.currency, price: pos.lastPrice ?? 0 } : undefined,
         });
       } else {
         h.shares += pos.shares;
@@ -107,6 +110,7 @@ export function buildView(portfolios: Portfolio[]): PortfolioView {
 export function viewCurrencies(view: PortfolioView): string[] {
   const set = new Set<string>();
   for (const h of view.holdings) if (isCash(h)) set.add(cashCurrency(h));
+  for (const h of view.holdings) if (h.lastTrade) set.add(currencyUnit(h.lastTrade.currency)[0]);
   for (const c of Object.keys(view.realized)) set.add(currencyUnit(c)[0]);
   for (const c of Object.keys(view.dividends)) set.add(currencyUnit(c)[0]);
   for (const c of Object.keys(view.interest)) set.add(c);
@@ -157,11 +161,12 @@ export function summarize(view: PortfolioView, quotes: Record<string, Quote>, fx
       return { holding, value: holding.shares * rate, dayChange: 0 };
     }
     const quote = quotes[holding.symbol];
-    if (!quote) {
+    const priced = quote ?? holding.lastTrade;
+    if (!priced) {
       missing.push(holding.symbol);
       return { holding };
     }
-    const [ccy, price] = normalizeCurrency(quote.currency, quote.price);
+    const [ccy, price] = normalizeCurrency(priced.currency, priced.price);
     const rate = fx[ccy];
     if (rate == null) {
       missing.push(holding.symbol);
@@ -171,11 +176,11 @@ export function summarize(view: PortfolioView, quotes: Record<string, Quote>, fx
     const pos: Position = { holding, quote, value };
     if (holding.avgCost != null && holding.avgCost > 0) {
       // avgCost is in display units (e.g. pence for GBp listings), same as the quoted price.
-      pos.cost = holding.shares * normalizeCurrency(quote.currency, holding.avgCost)[1] * rate;
+      pos.cost = holding.shares * normalizeCurrency(priced.currency, holding.avgCost)[1] * rate;
       pos.gain = value - pos.cost;
       pos.gainPercent = (pos.gain / pos.cost) * 100;
     }
-    if (quote.change != null) pos.dayChange = holding.shares * normalizeCurrency(quote.currency, quote.change)[1] * rate;
+    if (quote?.change != null) pos.dayChange = holding.shares * normalizeCurrency(quote.currency, quote.change)[1] * rate;
     return pos;
   });
 

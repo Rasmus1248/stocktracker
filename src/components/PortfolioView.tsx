@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import type { FundHoldings, Quote, SearchResult } from "../../shared/types";
 import { api } from "../lib/api";
-import { isSavings, type TxType } from "../lib/ledger";
+import { isDelisted, isSavings, type TxType } from "../lib/ledger";
 import { buildView, cashCurrency, isCash, isFund, normalizeCurrency, summarize, viewCurrencies, type Holding } from "../lib/portfolio";
 import { ALL, type usePortfolios } from "../lib/usePortfolios";
 import { useAsync } from "../lib/useAsync";
@@ -30,7 +30,8 @@ export function PortfolioView({ store, onTrade, onImport, onOpen }: Props) {
 
   const view = useMemo(() => buildView(shown), [shown]);
   const securities = view.holdings.filter((h) => !isCash(h));
-  const symbols = securities.map((h) => h.symbol).sort();
+  const symbols = securities.map((h) => h.symbol).filter((s) => !isDelisted(s)).sort();
+  const delisted = securities.filter((h) => isDelisted(h.symbol));
   const fundSymbols = securities.filter((h) => isFund(h.quoteType)).map((h) => h.symbol).sort();
 
   const quotes = useAsync(symbols.length ? symbols.join(",") : null, async () => {
@@ -98,6 +99,12 @@ export function PortfolioView({ store, onTrade, onImport, onOpen }: Props) {
       {summary.missing.length > 0 && !loading && (
         <p className="warn">No price or exchange rate for: {summary.missing.join(", ")}. These are left out of totals.</p>
       )}
+      {delisted.map((h) => (
+        <p className="warn" key={h.symbol}>
+          You still hold {h.symbol}, valued at your latest trade price. If you were bought out, or the shares became worthless, record it as a sale.{" "}
+          <button className="link" onClick={() => trade("sell", h)}>Record sale</button>
+        </p>
+      ))}
       {view.issues > 0 && (
         <p className="warn">
           {view.issues} {view.issues === 1 ? "transaction doesn't" : "transactions don't"} add up (more sold or withdrawn than was held).{" "}

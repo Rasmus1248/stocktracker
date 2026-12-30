@@ -1,5 +1,5 @@
 import type { PriceHistory } from "../../shared/types";
-import { computeLedger, currencyUnit, externalFlow, type Transaction } from "./ledger";
+import { computeLedger, currencyUnit, externalFlow, isDelisted, type Transaction } from "./ledger";
 import type { Portfolio } from "./portfolio";
 
 export interface YearRow {
@@ -25,6 +25,8 @@ export interface YearRow {
   complete: boolean;
   /** True if an imported holding without a purchase price had to be valued at that day's market price. */
   estimated: boolean;
+  /** True if a delisted company was held at the start or end, valued at its latest trade price. */
+  delisted: boolean;
 }
 
 /** Last close on or before a date, from a series sorted oldest first. */
@@ -66,12 +68,12 @@ export function historyNeeds(portfolios: Portfolio[], base: string, today: strin
   const currencies = new Set<string>();
   for (const t of txs) {
     currencies.add(currencyUnit(t.currency)[0]);
-    if (t.symbol && t.price == null) symbols.add(t.symbol); // priced from history instead
+    if (t.symbol && !isDelisted(t.symbol) && t.price == null) symbols.add(t.symbol); // priced from history instead
   }
   for (let y = firstYear; y < thisYear; y++) {
     for (const p of portfolios) {
       const l = computeLedger(p.transactions, yearEnd(y));
-      for (const pos of l.positions.values()) if (pos.shares > 0) symbols.add(pos.symbol);
+      for (const pos of l.positions.values()) if (pos.shares > 0 && !isDelisted(pos.symbol)) symbols.add(pos.symbol);
     }
   }
   currencies.delete(base);
@@ -86,7 +88,7 @@ function valueAt(portfolios: Portfolio[], date: string, base: string, lookup: Lo
     const l = computeLedger(p.transactions, date);
     for (const pos of l.positions.values()) {
       if (pos.shares <= 0) continue;
-      const close = lookup.price(pos.symbol, date);
+      const close = isDelisted(pos.symbol) ? pos.lastPrice : lookup.price(pos.symbol, date);
       const [ccy, unit] = currencyUnit(pos.currency);
       const rate = lookup.fx(ccy, date);
       if (close == null || rate == null) return undefined;
@@ -100,6 +102,9 @@ function valueAt(portfolios: Portfolio[], date: string, base: string, lookup: Lo
   }
   return total;
 }
+
+const holdsDelisted = (portfolios: Portfolio[], date: string) =>
+  portfolios.some((p) => [...computeLedger(p.transactions, date).positions.values()].some((x) => x.shares > 0 && isDelisted(x.symbol)));
 
 /** The external flow of a transaction in base currency, pricing imported holdings at that day's close. */
 function flowOf(tx: Transaction, base: string, lookup: Lookup): { amount?: number; estimated: boolean } {
@@ -172,6 +177,7 @@ export function yearlyPerformance(
     const denom = complete ? startValue! + weighted : 0;
     rows.push({
       year, startValue, endValue, netFlows, gain, realized, dividends, interest, complete, estimated,
+      delisted: holdsDelisted(portfolios, start) || holdsDelisted(portfolios, end),
       returnPct: gain != null && denom > 0 ? (gain / denom) * 100 : undefined,
       interestPct: interest && denom > 0 ? (interest / denom) * 100 : undefined,
     });

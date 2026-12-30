@@ -6,11 +6,12 @@ import {
   chronological, decodeFile, detectDateOrder, detectDecimalMark, FIELDS, findDuplicates, findSavings, newIssues, readTable, readTrades,
   tickerVariants, toSavings, toTransaction, type DateOrder, type DecimalMark, type Field, type Mapping,
 } from "../lib/importCsv";
-import { isSavings, type Transaction } from "../lib/ledger";
+import { delistedSymbol, isSavings, type Transaction } from "../lib/ledger";
 import type { Portfolio } from "../lib/portfolio";
 import { newId, today } from "../lib/usePortfolios";
 import { useAsync } from "../lib/useAsync";
 import { SearchBox } from "./SearchBox";
+import { TRADE_CURRENCIES } from "./TradeDialog";
 import { TX_LABEL } from "./TransactionsCard";
 
 const FIELD_LABEL: Record<Field, string> = {
@@ -54,6 +55,7 @@ export function ImportDialog({ portfolios, portfolioId: initialPortfolio, onImpo
   const [decimalEdit, setDecimal] = useState<DecimalMark>();
   const [symbols, setSymbols] = useState<Record<string, string>>({});
   const [savingsEdits, setSavingsEdits] = useState<Record<string, boolean>>({});
+  const [delistedEdits, setDelistedEdits] = useState<Record<string, { on: boolean; name?: string; currency?: string }>>({});
   const [changing, setChanging] = useState<string>();
   const [ticks, setTicks] = useState<Record<string, boolean>>({});
   const [settle, setSettle] = useState<boolean>();
@@ -65,6 +67,7 @@ export function ImportDialog({ portfolios, portfolioId: initialPortfolio, onImpo
     setDecimal(undefined);
     setSymbols({});
     setSavingsEdits({});
+    setDelistedEdits({});
     setChanging(undefined);
     setTicks({});
     setText(content);
@@ -114,9 +117,24 @@ export function ImportDialog({ portfolios, portfolioId: initialPortfolio, onImpo
   const tradeRows = chronological(rows.filter((r) => r.trade && !isPayout(r)));
   const tickers = [...new Set(tradeRows.filter((r) => r.trade!.type !== "interest").map((r) => r.trade!.ticker))].sort();
 
-  const wanted = [...new Set([...tickers.filter((t) => !inSavings(t)).flatMap(tickerVariants), ...Object.values(symbols)])].filter((s) => !s.includes(",")).sort();
+  /** Stand-in for a quote if the ticker is marked as delisted here, or was in an earlier import. */
+  const delistedQuote = (ticker: string): Quote | undefined => {
+    const symbol = delistedSymbol(ticker);
+    const known = portfolio.transactions.find((t) => t.symbol === symbol && (t.type === "buy" || t.type === "sell"));
+    const edit = delistedEdits[ticker];
+    if (!ticker || !(edit?.on ?? !!known)) return undefined;
+    const inFile = tradeRows.find((r) => r.trade!.ticker === ticker && r.trade!.currency)?.trade!.currency;
+    const currency = known?.currency ?? (inFile && (/^(GBp|ZAc)$/.test(inFile) ? inFile : inFile.toUpperCase())) ?? edit?.currency ?? portfolio.baseCurrency;
+    return { symbol, name: known?.name ?? (edit?.name?.trim() || ticker), quoteType: "EQUITY", currency, exchange: "", price: 0 };
+  };
+  const setDelisted = (ticker: string, change: { on?: boolean; name?: string; currency?: string }) =>
+    setDelistedEdits((s) => ({ ...s, [ticker]: { ...(s[ticker] ?? { on: true }), ...change } }));
+
+  const wanted = [...new Set([...tickers.filter((t) => !inSavings(t) && !delistedQuote(t)).flatMap(tickerVariants), ...Object.values(symbols)])].filter((s) => !s.includes(",")).sort();
   const quotes = useAsync(wanted.length ? wanted.join(",") : null, () => loadQuotes(wanted));
   const quoteFor = (ticker: string): Quote | undefined => {
+    const gone = delistedQuote(ticker);
+    if (gone) return gone;
     const options = symbols[ticker] ? [symbols[ticker].toUpperCase()] : tickerVariants(ticker);
     return options.map((s) => quotes.data?.[s]).find(Boolean);
   };
@@ -245,7 +263,7 @@ export function ImportDialog({ portfolios, portfolioId: initialPortfolio, onImpo
             {tickers.length > 0 && (
               <section>
                 <h3>Securities</h3>
-                <p className="muted small">Check that each ticker matched the right company and exchange.</p>
+                <p className="muted small">Check that each ticker matched the right company and exchange. Old tickers can now belong to another company, so mark companies that no longer trade as delisted.</p>
                 {quotes.error && <p className="error small" role="alert">Couldn't look up tickers: {quotes.error}</p>}
                 <ul className="import-securities">
                   {tickers.map((t) => {
@@ -258,6 +276,26 @@ export function ImportDialog({ portfolios, portfolioId: initialPortfolio, onImpo
                         </li>
                       );
                     }
+                    const gone = delistedQuote(t);
+                    if (gone) {
+                      const known = portfolio.transactions.some((x) => x.symbol === gone.symbol);
+                      const inFile = tradeRows.some((r) => r.trade!.ticker === t && r.trade!.currency);
+                      return (
+                        <li key={t}>
+                          <div className="row wrap">
+                            <strong>{t}</strong>
+                            <span className="grow muted">Delisted{known ? ` · ${gone.name}` : ""} · {gone.currency}</span>
+                            {!known && <input aria-label={`Company name for ${t}`} placeholder="Company name (optional)" maxLength={80} value={delistedEdits[t]?.name ?? ""} onChange={(e) => setDelisted(t, { name: e.target.value })} />}
+                            {!known && !inFile && (
+                              <select aria-label={`Currency for ${t}`} value={gone.currency} onChange={(e) => setDelisted(t, { currency: e.target.value })}>
+                                {[...new Set([gone.currency, ...TRADE_CURRENCIES])].map((c) => <option key={c} value={c}>{c === "GBp" ? "GBp (pence)" : c}</option>)}
+                              </select>
+                            )}
+                            <button className="link" onClick={() => setDelisted(t, { on: false })}>Not delisted</button>
+                          </div>
+                        </li>
+                      );
+                    }
                     const q = quoteFor(t);
                     return (
                       <li key={t}>
@@ -267,6 +305,7 @@ export function ImportDialog({ portfolios, portfolioId: initialPortfolio, onImpo
                             {q ? `${q.symbol !== t ? `${q.symbol} · ` : ""}${q.name} · ${q.exchange} · ${q.currency}` : quotes.loading ? "Looking up…" : "Not found"}
                           </span>
                           {candidates.has(t) && <button className="link" onClick={() => setSavingsEdits((s) => ({ ...s, [t]: true }))}>It's savings</button>}
+                          {!quotes.loading && t && <button className="link" onClick={() => { setDelisted(t, { on: true }); setChanging(undefined); }}>Delisted</button>}
                           <button className="link" onClick={() => setChanging(changing === t ? undefined : t)}>{changing === t ? "Cancel" : q ? "Change" : "Find"}</button>
                         </div>
                         {changing === t && (
@@ -380,7 +419,7 @@ export function ImportDialog({ portfolios, portfolioId: initialPortfolio, onImpo
                 <ul className="small muted">{skipped.map((r) => <li key={r.line}>Line {r.line}: {r.skipped ?? `Payout from ${r.trade!.ticker}`}</li>)}</ul>
               </details>
             )}
-            {unmatched > 0 && <p className="warn small">{plural(unmatched, "trade")} will be left out until the security is matched above.</p>}
+            {unmatched > 0 && <p className="warn small">{plural(unmatched, "trade")} will be left out until the security is matched above, or marked as delisted.</p>}
             {issues.size > 0 && (
               <p className="warn small" role="alert">
                 {plural(issues.size, "row")} would sell or take out more than this portfolio held{[...issues.keys()].some((id) => portfolio.transactions.some((t) => t.id === id)) ? ", including one already recorded" : ""}.

@@ -10,6 +10,14 @@ export type TxType = "buy" | "sell" | "dividend" | "deposit" | "withdrawal" | Sa
 export type SavingsType = "save" | "unsave" | "interest";
 export const isSavings = (t: TxType): t is SavingsType => t === "save" || t === "unsave" || t === "interest";
 
+const DELISTED = " (delisted)";
+/**
+ * Delisted companies are entered by hand and have no market data. They get their own symbol, because
+ * exchanges reuse tickers and a newer company's price must never be applied to them.
+ */
+export const delistedSymbol = (ticker: string) => ticker.trim().replace(/\s+/g, " ").toUpperCase() + DELISTED;
+export const isDelisted = (symbol: string) => symbol.endsWith(DELISTED);
+
 export interface Transaction {
   id: string;
   type: TxType;
@@ -53,6 +61,8 @@ export interface LedgerPosition {
   realized: number;
   /** Dividends received, keyed by (whole-unit) currency. */
   dividends: Record<string, number>;
+  /** Price of the latest buy or sell, the best value known for a delisted company. */
+  lastPrice?: number;
 }
 
 export interface Sale {
@@ -140,6 +150,7 @@ export function computeLedger(transactions: Transaction[], until?: string): Ledg
       continue;
     }
 
+    if (tx.price != null) pos.lastPrice = tx.price;
     const [cashCcy, unit] = currencyUnit(tx.currency);
     const fee = tx.fee ?? 0;
     let shares = tx.shares ?? 0;

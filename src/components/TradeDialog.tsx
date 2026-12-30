@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { QuoteType, SearchResult } from "../../shared/types";
 import { api } from "../lib/api";
 import { money, num, TYPE_LABEL } from "../lib/format";
-import { computeLedger, currencyUnit, isSavings, type Transaction, type TxType } from "../lib/ledger";
+import { computeLedger, currencyUnit, delistedSymbol, isDelisted, isSavings, type Transaction, type TxType } from "../lib/ledger";
 import { closeOn } from "../lib/performance";
 import type { Portfolio } from "../lib/portfolio";
 import { newId, today } from "../lib/usePortfolios";
@@ -11,6 +11,8 @@ import { SearchBox } from "./SearchBox";
 
 export const NOTE_MAX = 280;
 export const CURRENCIES = ["USD", "EUR", "GBP", "CHF", "SEK", "NOK", "DKK", "JPY", "CAD", "AUD"];
+/** Quote currencies, including London pence. */
+export const TRADE_CURRENCIES = [...CURRENCIES, "GBp", "PLN", "CZK", "HKD", "SGD", "INR"];
 
 const TYPES: { type: TxType; label: string }[] = [
   { type: "buy", label: "Buy" },
@@ -63,9 +65,17 @@ export function TradeDialog({ portfolios, portfolioId: initialPortfolio, tx: ini
   const [type, setType] = useState<TxType>(initial.type);
   const [id] = useState(() => initial.id ?? newId());
   const [createdAt] = useState(() => initial.createdAt ?? Date.now());
-  const [security, setSecurity] = useState<Security | undefined>(
+  const [picked, setSecurity] = useState<Security | undefined>(
     initial.symbol ? { symbol: initial.symbol, name: initial.name ?? initial.symbol, quoteType: initial.quoteType ?? "EQUITY" } : undefined,
   );
+  // A delisted company, typed in by hand because there's nothing to search for.
+  const [manual, setManual] = useState<{ ticker: string; name: string; currency: string } | null>(null);
+  const byHand = type === "buy" ? manual : null;
+  const label = byHand && (byHand.ticker.trim() || byHand.name.trim());
+  const security: Security | undefined = byHand
+    ? label ? { symbol: delistedSymbol(label), name: byHand.name.trim() || label, quoteType: "EQUITY" } : undefined
+    : picked;
+  const delisted = !!security && isDelisted(security.symbol);
   const [date, setDate] = useState(initial.date ?? today());
   const [shares, setShares] = useState(str(initial.shares));
   const [price, setPrice] = useState(str(initial.price));
@@ -84,11 +94,12 @@ export function TradeDialog({ portfolios, portfolioId: initialPortfolio, tx: ini
   useEffect(() => ref.current?.showModal(), []);
 
   // Live quote: currency, and the price for trades dated today.
-  const quote = useAsync(security && !isCashOnly(type) ? security.symbol : null, () => api.quotes([security!.symbol]).then((r) => r[0]));
-  const currency = (editing && initial.symbol === security?.symbol && initial.currency && isTrade(initial.type) ? initial.currency : undefined) ?? quote.data?.currency;
+  const quote = useAsync(security && !delisted && !isCashOnly(type) ? security.symbol : null, () => api.quotes([security!.symbol]).then((r) => r[0]));
+  const recorded = delisted ? portfolio.transactions.find((t) => t.symbol === security!.symbol && isTrade(t.type))?.currency : undefined;
+  const currency = (editing && initial.symbol === security?.symbol && initial.currency && isTrade(initial.type) ? initial.currency : undefined) ?? recorded ?? (delisted ? byHand?.currency : quote.data?.currency);
 
   // Price on a past date, to prefill backdated trades.
-  const past = useAsync(security && isTrade(type) && date < today() ? `${security.symbol}@${date}` : null, () =>
+  const past = useAsync(security && !delisted && isTrade(type) && date < today() ? `${security.symbol}@${date}` : null, () =>
     api.history(security!.symbol, daysBefore(date, 10)).then((h) => closeOn(h.points, date)),
   );
   const suggested = date < today() ? past.data : quote.data?.price;
@@ -174,7 +185,28 @@ export function TradeDialog({ portfolios, portfolioId: initialPortfolio, tx: ini
           </label>
         )}
 
-        {!isCashOnly(type) &&
+        {byHand && (
+          <>
+            <div className="grid-3">
+              <label className="span-2">
+                Company name
+                <input autoFocus value={byHand.name} maxLength={80} placeholder="e.g. Twitter" onChange={(e) => setManual({ ...byHand, name: e.target.value })} />
+              </label>
+              <label>
+                Old ticker
+                <input value={byHand.ticker} maxLength={20} placeholder="e.g. TWTR" onChange={(e) => setManual({ ...byHand, ticker: e.target.value })} />
+              </label>
+            </div>
+            <label>
+              Currency it traded in
+              <select value={currency ?? byHand.currency} disabled={!!recorded} onChange={(e) => setManual({ ...byHand, currency: e.target.value })}>
+                {[...new Set([currency ?? byHand.currency, ...TRADE_CURRENCIES])].map((c) => <option key={c} value={c}>{c === "GBp" ? "GBp (pence)" : c}</option>)}
+              </select>
+            </label>
+            <button type="button" className="link small" onClick={() => setManual(null)}>Search listed companies instead</button>
+          </>
+        )}
+        {!isCashOnly(type) && !byHand &&
           (security ? (
             <div className="picked">
               <div>
@@ -188,7 +220,10 @@ export function TradeDialog({ portfolios, portfolioId: initialPortfolio, tx: ini
               </div>
             </div>
           ) : type === "buy" ? (
-            <SearchBox autoFocus onSelect={(r: SearchResult) => setSecurity(r)} />
+            <>
+              <SearchBox autoFocus onSelect={(r: SearchResult) => setSecurity(r)} />
+              <button type="button" className="link small" onClick={() => setManual({ ticker: "", name: "", currency: portfolio.baseCurrency })}>Company was delisted? Add it by hand</button>
+            </>
           ) : (
             <label>
               Security
@@ -220,13 +255,17 @@ export function TradeDialog({ portfolios, portfolioId: initialPortfolio, tx: ini
               Price{currency ? ` (${currency})` : ""}
               <input type="number" min="0" step="any" required value={price} onChange={(e) => { setPrice(e.target.value); setPriceTouched(true); }} />
               {date < today() && past.loading && <span className="muted small">Looking up price…</span>}
-              {date < today() && !past.loading && suggested == null && security && <span className="muted small">No price found for that date.</span>}
+              {date < today() && !past.loading && suggested == null && security && !delisted && <span className="muted small">No price found for that date.</span>}
             </label>
             <label>
               Fee
               <input type="number" min="0" step="any" placeholder="optional" value={fee} onChange={(e) => setFee(e.target.value)} />
             </label>
           </div>
+        )}
+
+        {type === "sell" && delisted && (
+          <p className="muted small">Bought out? Use the payout per share as the price. Worthless? Sell at 0.</p>
         )}
 
         {(type === "dividend" || isCashOnly(type)) && (
@@ -273,7 +312,7 @@ export function TradeDialog({ portfolios, portfolioId: initialPortfolio, tx: ini
           </p>
         )}
         {problem && <p className="error small">{problem}</p>}
-        {!isCashOnly(type) && security && !currency && quote.error && <p className="error small">Couldn't load this security's currency: {quote.error}</p>}
+        {!isCashOnly(type) && security && !delisted && !currency && quote.error && <p className="error small">Couldn't load this security's currency: {quote.error}</p>}
 
         <div className="row end">
           {editing && (

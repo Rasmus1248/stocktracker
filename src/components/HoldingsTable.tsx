@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { compact, money, num, pct, signedMoney, TYPE_LABEL, trend } from "../lib/format";
 import type { Holding, Position } from "../lib/portfolio";
-import type { TxType } from "../lib/ledger";
+import { isDelisted, type TxType } from "../lib/ledger";
 import { cashCurrency, isCash, isSavingsHolding } from "../lib/portfolio";
 import { NOTE_MAX } from "./TradeDialog";
 import { RangeBar } from "./MetricsGrid";
@@ -93,7 +93,7 @@ export function HoldingsTable({ positions, currency, onTrade, onAddCost, onOpen,
             ) : (
             <tr key={h.symbol}>
               <td>
-                <button className="link sym" onClick={() => onOpen(h)}>{h.symbol}</button>{" "}
+                {isDelisted(h.symbol) ? <span className="sym">{h.symbol}</span> : <button className="link sym" onClick={() => onOpen(h)}>{h.symbol}</button>}{" "}
                 <span className="tag">{TYPE_LABEL[h.quoteType]}</span>
                 <div className="name muted small" title={h.name}>{q?.name ?? h.name}</div>
                 {showPortfolios && <div className="muted small">In: {h.portfolios.join(", ")}</div>}
@@ -113,7 +113,7 @@ export function HoldingsTable({ positions, currency, onTrade, onAddCost, onOpen,
                 ) : null}
               </td>
               <td className="num">{num(h.shares, 4)}</td>
-              <td className="num">{q ? money(q.price, q.currency) : "—"}</td>
+              <td className="num">{q ? money(q.price, q.currency) : h.lastTrade ? <>{money(h.lastTrade.price, h.lastTrade.currency)}<div className="muted small">last trade</div></> : "—"}</td>
               <td className={`num delta ${trend(q?.changePercent)}`}>{pct(q?.changePercent, 2, true)}</td>
               <td className="num">{money(value, currency)}</td>
               <td className="num">{pct(weight != null ? weight * 100 : undefined, 1)}</td>

@@ -5,6 +5,7 @@ A web app for tracking stock portfolios.
 - **Every listed security.** Search stocks, ETFs and mutual funds on all major exchanges by name or ticker. The Explore tab also shows the day's most active stocks, top gainers and top losers.
 - **Portfolios.** Create as many portfolios as you like, or pick **All portfolios** to see everything combined in one currency. Add a short note to any holding (e.g. "sell at 250") to keep your plan next to the numbers. Each portfolio has a base currency, and holdings in other currencies are converted at live FX rates.
 - **Trades and full history.** Record buys and sells (including partial sells and buying more), dividends, and cash deposits and withdrawals, on any date, so you can backfill your whole history. Backdated trades are prefilled with that day's closing price. Holdings, average cost (fees included), realized gains and cash balances are all worked out from the trades. A sell that would exceed the shares held on that date is rejected.
+- **Delisted companies.** In the Buy form, choose **Company was delisted? Add it by hand** and enter its name, old ticker and currency. Record a buyout as a sale at the payout price, or a sale at 0 if the shares became worthless. While still held, a delisted company is valued at your latest trade price, since no market data exists.
 - **Import trades.** Load a CSV file exported from your broker, or paste rows of `date, buy/sell, ticker, shares, price, fee`. Column names, delimiter, date order and decimal mark are detected and can be changed, and you check a preview before anything is added. See [Importing trades](#importing-trades).
 - **Cash.** Deposit cash, then choose per trade whether it's paid from (or paid into) the cash balance. Cash shows up as a holding and in the allocation chart.
 - **Savings and interest.** Money in savings is kept apart from investments. The Savings tab shows, per year, the average balance, interest earned, what that is in percent, and the yearly rate. Gain by year shows how much of the return came from interest.
@@ -48,6 +49,7 @@ date,type,ticker,shares,price,fee
 - Buys, sells and interest are imported. Dividends, deposits, splits and other rows are listed as skipped.
 - **Lightyear savings** appear in its file as trades in a money market fund priced at 1.00 (such as `BRICEKSP` or `ICSUSSDP`), plus `Distribution` rows. These are imported as savings and interest, after Lightyear's fee. Any other ticker that always trades at exactly 1 can be marked as savings by hand.
 - Tickers are looked up on Yahoo Finance. Outside the US these need an exchange suffix (`VOD.L`, `SAP.DE`), so check the matched names and use **Change** where needed.
+- Mark companies that no longer trade as **Delisted** in the preview. Do this even if a match was found, when the ticker now belongs to another company.
 - Trades already in the portfolio are left unticked, so importing an overlapping export is safe.
 - Sells or savings withdrawals of more than the portfolio held must be left out, or the missing buys added first.
 - Fees are read in the same currency as the price.
